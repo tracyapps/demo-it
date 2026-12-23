@@ -1,0 +1,82 @@
+# Generates DemoIt.xcodeproj. After adding or renaming Swift files, run `xcodegen` in app/
+# (or add the files to the project in Xcode). Sources are referenced in place.
+name: DemoIt
+options:
+  bundleIdPrefix: app.expdesign
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: 65LD7TZAL3
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "Apple Development"
+targets:
+  demo it:
+    type: application
+    platform: macOS
+    sources:
+      - path: DemoIt.swift
+      - path: Brand.swift
+      - path: Capture.swift
+      - path: CaptureBar.swift
+      - path: Setup.swift
+      - path: Editor.swift
+      - path: EditorViews.swift
+      - path: Timeline.swift
+      - path: Settings.swift
+      - path: Welcome.swift
+      - path: FontChooser.swift
+      - path: Panel.swift
+      - path: Compositor.swift
+      - path: Effects.swift
+      - path: Camera.swift
+      - path: Audio.swift
+      - path: MediaSettings.swift
+      - path: Transcript.swift
+      - path: TranscriptView.swift
+      - path: Captions.swift
+      - path: CaptionStyles.swift
+      - path: Steps.swift
+      - path: StepsView.swift
+      - path: TutorialPage.swift
+      - path: Assets.xcassets
+      - path: Fonts/DaysOne-Regular.ttf
+        buildPhase: resources
+      - path: Fonts/README.txt
+        buildPhase: none
+      - path: Info.plist
+        buildPhase: none
+      - path: DemoIt.entitlements
+        buildPhase: none
+      - path: build.sh
+        buildPhase: none
+      - path: project.yml
+        buildPhase: none
+    settings:
+      base:
+        PRODUCT_NAME: demo it
+        PRODUCT_BUNDLE_IDENTIFIER: app.expdesign.demo-it
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: DemoIt.entitlements
+        ENABLE_APP_SANDBOX: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        COMBINE_HIDPI_IMAGES: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        DEAD_CODE_STRIPPING: YES
+schemes:
+  demo it:
+    build:
+      targets:
+        demo it: all
+    run:
+      config: Debug
+    archive:
+      config: Release

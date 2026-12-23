@@ -1,0 +1,8 @@
+# Sent with every page and file. Cloudflare reads this; visitors can't open it.
+/*
+  # Keeps the site out of search results. Delete this line when you're ready to announce it.
+  X-Robots-Tag: noindex
+  # Only this site's own images, styles and fonts can load. No scripts at all.
+  Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer

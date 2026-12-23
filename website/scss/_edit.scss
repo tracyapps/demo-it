@@ -1,0 +1,34 @@
+@use "tokens" as *;
+
+$tracks: (
+  "zoom": --zoom,
+  "text": --text-track,
+  "captions": --captions,
+  "input": --input,
+  "video": --video,
+  "audio": --audio,
+);
+
+.tracks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 2rem clamp(2rem, 4vw, 4rem);
+  margin-block-start: clamp(2rem, 5vw, 3.5rem);
+}
+
+// Each name is drawn like an item on that track in the app.
+.track {
+  dt {
+    padding: 0.35rem 0.9rem;
+    border: 1.5px solid var(--track);
+    border-radius: 0.5rem;
+    background: color-mix(in srgb, var(--track) 14%, var(--card));
+    font-weight: 650;
+  }
+
+  dd { margin-block-start: 0.6rem; }
+
+  @each $name, $color in $tracks {
+    &--#{$name} { --track: var(#{$color}); }
+  }
+}

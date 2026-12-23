@@ -1,0 +1,14 @@
+// Cloudflare settings for demoit.app.
+// The site is only files: everything in public/ is served as it is. No code runs on Cloudflare's side.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "demoit",               // must match the Worker's name in the Cloudflare dashboard
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  },
+  // Each deploy makes sure demoit.app points here, so there's no DNS to set up by hand.
+  "routes": [{ "pattern": "demoit.app", "custom_domain": true }],
+  "send_metrics": false           // no usage tracking from the deploy tool
+}

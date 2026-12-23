@@ -1,0 +1,20 @@
+# Design source files, kept on the Mac only
+_design/
+
+# Xcode
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+
+# macOS
+.DS_Store
+
+# Tool output created by a Blender plugin hook
+.blender-toolkit/
+
+# Website
+node_modules/
+.wrangler/
+.dev.vars
+.env*

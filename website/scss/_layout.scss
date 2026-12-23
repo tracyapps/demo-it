@@ -1,0 +1,58 @@
+@use "tokens" as *;
+
+.wrap {
+  width: 100%;
+  max-width: 82rem;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+.section {
+  padding-block: var(--section);
+
+  &--raised { background: var(--raised); }
+
+  &--green {
+    --focus: #{$plum};
+    background: $green;
+    color: $plum;
+  }
+
+  &--plum {
+    background: linear-gradient(200deg, $plum 20%, $plum-light);
+    color: #fff;
+  }
+}
+
+.stack {
+  display: grid;
+  gap: 1.25rem;
+  align-content: start;
+
+  &--intro { margin-block-end: clamp(2rem, 5vw, 3.5rem); }
+
+  h3 { margin-block-start: 1rem; }
+  h3 + p { margin-block-start: -0.75rem; }
+}
+
+.split {
+  display: grid;
+  gap: clamp(2.5rem, 6vw, 6rem);
+  align-items: center;
+
+  @media (min-width: 60rem) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    &--share {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+
+      picture { order: -1; } // the words come first in the source and on phones
+    }
+  }
+}
+
+.shot {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}

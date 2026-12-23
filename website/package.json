@@ -1,0 +1,16 @@
+{
+  "name": "demoit-website",
+  "private": true,
+  "scripts": {
+    "build": "sass --no-source-map --style=compressed scss/style.scss public/css/style.css",
+    "watch": "sass --watch scss/style.scss public/css/style.css",
+    "preview": "npm run build && wrangler dev"
+  },
+  "devDependencies": {
+    "sass": "^2.3.0",
+    "wrangler": "^4.171.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

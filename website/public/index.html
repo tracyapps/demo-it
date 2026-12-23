@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>demo it: screen demos and tutorials on your Mac</title>
+  <meta name="description" content="A Mac app for recording your screen, cutting it down to the useful part, and sharing it as a captioned video or a step-by-step page.">
+  <meta name="theme-color" content="#221030">
+
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://demoit.app/">
+  <meta property="og:title" content="Hard to explain? demo it">
+  <meta property="og:description" content="A Mac app for recording your screen, cutting it down to the useful part, and sharing it as a captioned video or a step-by-step page.">
+  <meta property="og:image" content="https://demoit.app/images/share.png">
+  <meta property="og:image:alt" content="Hard to explain? demo it. The words sit in a dotted selection frame with a mouse pointer and a record button.">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" href="images/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="images/icon-180.png">
+  <link rel="preload" href="fonts/days-one.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap site-header__row">
+      <a class="site-header__logo" href="./" aria-current="page"><img src="images/logo.svg" width="1012" height="346" alt="demo it home"></a>
+      <nav aria-label="Main">
+        <ul class="site-nav" role="list">
+          <li><a href="#record">Record</a></li>
+          <li><a href="#edit">Edit</a></li>
+          <li><a href="#share">Share</a></li>
+          <li><a href="#access">Accessibility</a></li>
+          <li><a href="#privacy">Privacy</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+
+    <div class="hero">
+      <div class="wrap">
+        <!-- The logo at headline size: live text, with the frame, record dot and pointer drawn around it. -->
+        <h1 class="headline">
+          <span class="headline__ask">Hard to explain?</span>
+          <span class="headline__name"><span class="headline__frame"></span>demo <span class="headline__i">i</span>t<span class="headline__drag"><img src="images/cursor.svg" width="135" height="186" alt=""></span></span>
+        </h1>
+        <div class="hero__intro">
+          <p>demo it is a Mac app for recording your screen, cutting it down to the useful part, and sharing it as a captioned video or a step-by-step page.</p>
+          <a class="button" href="#record">See how it works</a>
+        </div>
+        <img class="hero__bar" src="images/bar-ready.webp" width="1712" height="117" fetchpriority="high"
+          alt="The capture bar, ready to record: buttons for screen, window or region, a menu set to Social demo 9:16, switches for camera, microphone and computer sound, and a pink Record button.">
+      </div>
+    </div>
+
+    <section class="section" id="record" aria-labelledby="record-title">
+      <div class="wrap split">
+        <div class="stack">
+          <h2 id="record-title">Record the screen, a window, or just a corner of it</h2>
+          <p>Set the shape before you start, and everything you record fits. Add your camera with the background cut out, your microphone, or the sound from your Mac.</p>
+          <p>Clicks and keyboard shortcuts are saved beside the video instead of baked into it, so you can restyle them or hide them later.</p>
+        </div>
+        <div class="bars">
+          <figure>
+            <img src="images/bar-recording.webp" width="1331" height="119" loading="lazy" alt="The capture bar while recording, showing 00:42, Clip 2, New Clip, Pause and Stop.">
+            <figcaption><strong>New Clip</strong> marks a cut while you keep going.</figcaption>
+          </figure>
+          <figure>
+            <img src="images/bar-paused.webp" width="1352" height="119" loading="lazy" alt="The capture bar while paused, with a violet Resume button beside Stop.">
+            <figcaption><strong>Pause</strong> gives you time to set up the next part. The wait never reaches your video.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--raised" id="edit" aria-labelledby="edit-title">
+      <div class="wrap">
+        <div class="stack stack--intro">
+          <h2 id="edit-title">Every layer has its own track</h2>
+          <p>Zooms, text and clicks sit above your clips, so you can move one without redoing the rest.</p>
+        </div>
+        <picture>
+          <source media="(max-width: 40rem) and (prefers-color-scheme: dark)" srcset="images/timeline-dark-small.webp" width="1094" height="532">
+          <source media="(max-width: 40rem)" srcset="images/timeline-light-small.webp" width="1094" height="532">
+          <source media="(prefers-color-scheme: dark)" srcset="images/timeline-dark.webp" width="2880" height="638">
+          <img class="shot" src="images/timeline-light.webp" width="2880" height="638" loading="lazy" alt="The timeline: three numbered steps along the top, then tracks for zoom, text, captions, input and video, with the first zoom selected.">
+        </picture>
+        <dl class="tracks">
+          <div class="track track--zoom"><dt>Zoom</dt><dd>Punch in on a detail, and hold it across as many clips as you like.</dd></div>
+          <div class="track track--text"><dt>Text</dt><dd>Add titles and labels, and drag them where you want them.</dd></div>
+          <div class="track track--captions"><dt>Captions</dt><dd>Start from one of eight styles, then make it yours.</dd></div>
+          <div class="track track--input"><dt>Input</dt><dd>Show clicks and shortcuts, retime them, or turn them off.</dd></div>
+          <div class="track track--video"><dt>Video</dt><dd>Stack your camera or a cutaway over the main recording.</dd></div>
+          <div class="track track--audio"><dt>Audio</dt><dd>Record narration over the edit, then set volume and fades.</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="words-title">
+      <div class="wrap split">
+        <div class="stack">
+          <h2 id="words-title">Delete a word and the video closes the gap</h2>
+          <p>demo it turns what you said into a transcript. Cut a sentence there and the clip, its captions and its zooms all move up together.</p>
+          <p>Long pauses and filler words can go in one pass. You check the list first, and you can put any of them back.</p>
+        </div>
+        <!-- Works without JavaScript: the checked boxes are read in _transcript.scss with :has(). -->
+        <div class="transcript">
+          <h3>Try it on this transcript</h3>
+          <p class="transcript__words">
+            Okay, <span class="filler">um,</span> this is the export menu. <span class="pause">1.6 s pause</span>
+            Pick the size you want, <span class="filler">uh,</span> then check the captions. <span class="pause">3.4 s pause</span>
+            When it looks right, <span class="filler">um,</span> press Export.
+          </p>
+          <fieldset>
+            <legend>Remove</legend>
+            <label><input type="checkbox" id="cut-pauses"> 2 pauses</label>
+            <label><input type="checkbox" id="cut-fillers"> 3 filler words</label>
+          </fieldset>
+          <p class="transcript__length" role="status">Video length:
+            <span class="length length--full">21 seconds</span>
+            <span class="length length--pauses">16 seconds</span>
+            <span class="length length--fillers">20 seconds</span>
+            <span class="length length--both">15 seconds</span>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--raised" id="share" aria-labelledby="share-title">
+      <div class="wrap split split--share">
+        <div class="stack">
+          <h2 id="share-title">Share the video, or the whole tutorial</h2>
+          <h3>A vertical video</h3>
+          <p>A 1080 × 1920 MP4, sized for TikTok, Reels and Shorts. Captions can be part of the picture, or saved beside it as SRT or WebVTT files.</p>
+          <h3>A page people can follow</h3>
+          <p>Split the recording into steps and demo it writes the page: a heading, an instruction and a screenshot for each one. It’s plain HTML and CSS with no scripts, so you can host it anywhere and style it yourself.</p>
+          <ul class="files" aria-label="Files in an exported tutorial">
+            <li>index.html</li>
+            <li>style.css</li>
+            <li>video.mp4</li>
+            <li>captions.vtt</li>
+            <li>chapters.vtt</li>
+            <li>poster.jpg</li>
+            <li>images/</li>
+          </ul>
+        </div>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="images/page-dark.webp">
+          <img class="shot" src="images/page-light.webp" width="1520" height="1900" loading="lazy" alt="A tutorial page made by demo it, titled Record a short demo. A video sits at the top, followed by a numbered step with its own screenshot and a link to watch from that moment.">
+        </picture>
+      </div>
+    </section>
+
+    <section class="section section--green" id="access" aria-labelledby="access-title">
+      <div class="wrap">
+        <h2 id="access-title">A demo only works if everyone can follow it</h2>
+        <ul class="points" role="list">
+          <li><h3>Checked before it leaves</h3><p>Before a tutorial page is exported, demo it looks for missing alt text, step titles, instructions and captions, and takes you to each one.</p></li>
+          <li><h3>Suggestions wait for you</h3><p>demo it can draft alt text from what happened on screen. Drafts stay marked until a person has read them.</p></li>
+          <li><h3>Captions that keep up</h3><p>Captions come from the transcript and follow every cut. The animated styles have a switch to turn motion off.</p></li>
+          <li><h3>Light, dark and your own keys</h3><p>The app and the pages it makes follow your system’s light or dark setting. Tool and recording shortcuts can be changed to suit your hands.</p></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="privacy" aria-labelledby="privacy-title">
+      <div class="wrap split">
+        <h2 id="privacy-title">Your recordings stay on your Mac</h2>
+        <div class="stack">
+          <p>Recording, transcribing and exporting all happen on your computer. The one download is Apple’s speech model, the first time you transcribe a language.</p>
+          <p>demo it records shortcuts, not typing. It stops noting keys completely while a password field is active.</p>
+          <p>If something private does end up on screen, you can blur that part of the picture before you share it.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--plum" aria-labelledby="status-title">
+      <div class="wrap stack">
+        <h2 id="status-title">Coming soon</h2>
+        <p>demo it is being built for macOS 26. There’s nothing to download yet, and this page will change when there is.</p>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>This site has no cookies, no trackers and no scripts.</p>
+      <a href="#main">Back to top</a>
+    </div>
+  </footer>
+</body>
+</html>

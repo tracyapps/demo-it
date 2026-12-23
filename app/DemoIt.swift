@@ -1,0 +1,1474 @@
+import AppKit
+import AVFoundation
+import AVKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+let renderSize = CGSize(width: 1080, height: 1920)
+let frameRate: Int32 = 30
+
+func time(_ frame: Int) -> CMTime {
+    CMTime(value: Int64(frame), timescale: frameRate)
+}
+
+/// The saved-edit file type. To change the extension, change `ext` here and the matching
+/// UTExportedTypeDeclarations entry in Info.plist (build.sh reads that same plist).
+enum ProjectFile {
+    static let ext = "demoit"
+    static let typeID = "app.expdesign.demo-it.project"
+    static var type: UTType { UTType(exportedAs: typeID, conformingTo: .json) }
+    /// Types Open accepts: the project type, plus plain .json edits saved before it existed.
+    static var openable: [UTType] { [type, .json] }
+    static func isProject(_ url: URL) -> Bool { ["demoit", "json", ext].contains(url.pathExtension.lowercased()) }
+}
+
+func stamp(_ frames: Int) -> String {
+    String(format: "%.2f s", Double(frames) / Double(frameRate))
+}
+
+struct Clip: Codable, Identifiable {
+    var id = UUID()
+    var file: URL
+    var first: Int
+    var end: Int
+    /// Its sound in the edit: volume, mute, fades.
+    var audio = ClipAudio()
+    /// Filters and background removal, drawn on the upright source picture.
+    var effects: [VideoEffect] = []
+    /// Effects kept but not drawn, to compare.
+    var effectsBypassed = false
+    var count: Int { end - first }
+    var drawnEffects: [VideoEffect] { effectsBypassed ? [] : effects.active }
+}
+
+extension Clip {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        file = try c.decode(URL.self, forKey: .file)
+        first = try c.decode(Int.self, forKey: .first)
+        end = try c.decode(Int.self, forKey: .end)
+        audio = try c.decodeIfPresent(ClipAudio.self, forKey: .audio) ?? ClipAudio()
+        effects = try c.decodeIfPresent([VideoEffect].self, forKey: .effects) ?? []
+        effectsBypassed = try c.decodeIfPresent(Bool.self, forKey: .effectsBypassed) ?? false
+    }
+}
+
+/// Sound on its own on the Audio track, placed anywhere in time: a clip's sound once detached, or a
+/// narration recorded in the editor. `first`/`end` are source frames; `start` is the edit frame.
+struct SoundClip: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var file: URL
+    var first: Int
+    var end: Int
+    var start: Int
+    var narration = false
+    var audio = ClipAudio()
+    /// The source's whole length in frames, so trims can't run past it.
+    var sourceFrames: Int
+    /// The overlay this sound belongs with (a camera take's mic). Linked, moving either moves both.
+    var linkedLayer: UUID?
+    var count: Int { end - first }
+    var stop: Int { start + count }
+}
+
+/// A clip on an overlay row of the Video track. It plays over the main sequence from `start`, full frame
+/// (a cutaway) or in a smaller box (an inset), and doesn't move the main clips.
+/// How recorded clicks and shortcuts are drawn in the video. Sizes are output pixels.
+struct InputStyle: Codable, Equatable {
+    enum Click: String, Codable, CaseIterable, Identifiable {
+        case ripple, ring, dot
+        var id: String { rawValue }
+        var label: String { switch self { case .ripple: "Ripple"; case .ring: "Ring"; case .dot: "Dot" } }
+    }
+    enum KeyPlace: String, Codable, CaseIterable, Identifiable {
+        case bottom, center, top
+        var id: String { rawValue }
+        var label: String { switch self { case .bottom: "Bottom"; case .center: "Centre"; case .top: "Top" } }
+    }
+    var click = Click.ripple
+    var clickSize = 90.0
+    var clickColor = "#FFFFFF"
+    var clickOpacity = 0.9
+    /// How long a click shows, in frames.
+    var clickFrames = 18
+    var keyPlace = KeyPlace.bottom
+    var keySize = 80.0
+    /// A dark badge with light keys, or the other way round.
+    var keyDark = true
+    var keyFrames = 36
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = InputStyle()
+        click = try c.decodeIfPresent(Click.self, forKey: .click) ?? d.click
+        clickSize = try c.decodeIfPresent(Double.self, forKey: .clickSize) ?? d.clickSize
+        clickColor = try c.decodeIfPresent(String.self, forKey: .clickColor) ?? d.clickColor
+        clickOpacity = try c.decodeIfPresent(Double.self, forKey: .clickOpacity) ?? d.clickOpacity
+        clickFrames = try c.decodeIfPresent(Int.self, forKey: .clickFrames) ?? d.clickFrames
+        keyPlace = try c.decodeIfPresent(KeyPlace.self, forKey: .keyPlace) ?? d.keyPlace
+        keySize = try c.decodeIfPresent(Double.self, forKey: .keySize) ?? d.keySize
+        keyDark = try c.decodeIfPresent(Bool.self, forKey: .keyDark) ?? d.keyDark
+        keyFrames = try c.decodeIfPresent(Int.self, forKey: .keyFrames) ?? d.keyFrames
+    }
+}
+
+/// A click or shortcut placed in the edit, as preview and export draw it.
+struct InputMark: Identifiable, Sendable {
+    var id: String { key }
+    let key: String
+    let first: Int
+    /// Up to, not including. A shortcut ends early when the next one starts.
+    let end: Int
+    let click: Bool
+    let keys: String?
+    /// Clicks: output pixels from the top left.
+    let point: CGPoint
+    let style: InputStyle
+    /// Badges that show at the same time stack: 0 sits at the badge position, each next one further in.
+    var row: Int = 0
+}
+
+/// A click or shortcut moved or lengthened in the edit. The recording isn't changed.
+struct InputTiming: Codable, Equatable, Sendable {
+    /// Frames later (or earlier, when negative) than recorded.
+    var shift = 0
+    /// Frames on screen; nil keeps the length from the style (or how long the button was held).
+    var length: Int?
+}
+
+/// The dimming behind an overlay clip: everything under it, while it plays.
+struct Backdrop: Codable, Equatable, Sendable {
+    var on = false
+    var color = "#000000"
+    var opacity = 0.5
+    /// Blur of the video underneath, in output pixels. 0 is none.
+    var blur = 0.0
+    /// Seconds to fade in at the overlay's start and out at its end. 0 is a cut.
+    var fade = 0.25
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Backdrop()
+        on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? d.on
+        color = try c.decodeIfPresent(String.self, forKey: .color) ?? d.color
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+        blur = try c.decodeIfPresent(Double.self, forKey: .blur) ?? d.blur
+        fade = try c.decodeIfPresent(Double.self, forKey: .fade) ?? d.fade
+    }
+
+    /// How strongly it shows `t` seconds into an overlay `length` seconds long, 0 to 1.
+    nonisolated func strength(at t: Double, length: Double) -> Double {
+        guard fade > 0 else { return t >= 0 && t < length ? 1 : 0 }
+        return max(0, min(1, t / fade, (length - t) / fade))
+    }
+}
+
+/// A drop shadow, for overlay clips and text. Sizes are output pixels; y counts down.
+struct ShadowStyle: Codable, Equatable {
+    var on = false
+    var color = "#000000"
+    var opacity = 0.55
+    var blur = 28.0
+    var x = 0.0
+    var y = 10.0
+
+    /// What overlay clips used before shadows had settings.
+    static let layer = ShadowStyle()
+    /// What text used before shadows had settings.
+    static let text = ShadowStyle(on: true, color: "#000000", opacity: 0.6, blur: 7.5, x: 0, y: 0)
+
+    init(on: Bool = false, color: String = "#000000", opacity: Double = 0.55, blur: Double = 28, x: Double = 0, y: Double = 10) {
+        self.on = on; self.color = color; self.opacity = opacity; self.blur = blur; self.x = x; self.y = y
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ShadowStyle()
+        on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? d.on
+        color = try c.decodeIfPresent(String.self, forKey: .color) ?? d.color
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+        blur = try c.decodeIfPresent(Double.self, forKey: .blur) ?? d.blur
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? d.x
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? d.y
+    }
+
+    /// Reads a shadow saved as settings, or as the plain on/off of older projects.
+    static func decode<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K, fallback: ShadowStyle) -> ShadowStyle {
+        if let style = try? c.decodeIfPresent(ShadowStyle.self, forKey: key) { return style }
+        if let on = try? c.decodeIfPresent(Bool.self, forKey: key) { var s = fallback; s.on = on; return s }
+        return fallback
+    }
+}
+
+/// The shape an overlay clip is cut to. Its border and shadow follow it.
+enum MaskShape: String, Codable, CaseIterable, Identifiable {
+    case rectangle, roundedRectangle, ellipse, capsule
+    var id: String { rawValue }
+    var label: String {
+        switch self { case .rectangle: "Rectangle"; case .roundedRectangle: "Rounded Rectangle"; case .ellipse: "Ellipse"; case .capsule: "Capsule" }
+    }
+    var symbol: String { switch self { case .rectangle: "rectangle"; case .roundedRectangle: "app"; case .ellipse: "oval"; case .capsule: "capsule" } }
+}
+
+/// Which part of the source shows inside an overlay's box: the source fills (or fits) the box,
+/// then is scaled up and moved. The box itself doesn't change.
+struct ContentCrop: Codable, Equatable {
+    var fill = true
+    /// 1 is the plain fill or fit; up to 4.
+    var scale = 1.0
+    /// How far the source is moved from centred, in output pixels.
+    var x = 0.0
+    var y = 0.0
+    static let none = ContentCrop()
+}
+
+struct LayerClip: Codable, Identifiable {
+    var id = UUID()
+    var file: URL
+    /// Source frames used, like `Clip`.
+    var first: Int
+    var end: Int
+    /// The edit frame where it starts playing.
+    var start: Int
+    /// Where it's drawn, as shares of the output frame. The video fills the box and is cropped to fit.
+    var box = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// In output pixels.
+    var cornerRadius: Double = 0
+    var borderWidth: Double = 0
+    var borderColor = "#FFFFFF"
+    var shadow = ShadowStyle.layer
+    /// Dims (and can blur) everything under the overlay while it's on screen, like the backdrop behind a dialog.
+    var backdrop = Backdrop()
+    /// Degrees clockwise, around the box's centre.
+    var rotation = 0.0
+    var mask = MaskShape.rectangle
+    /// A soft edge, in output pixels.
+    var feather = 0.0
+    var crop = ContentCrop.none
+    /// Its sound, which plays over the main clips' sound.
+    var audio = ClipAudio()
+    /// The overlay row it asks for, 0 just above the main clips. If another overlay is already there
+    /// at the same time, it goes up a row, as text does.
+    var row = 0
+    var effects: [VideoEffect] = []
+    var effectsBypassed = false
+    var drawnEffects: [VideoEffect] { effectsBypassed ? [] : effects.active }
+    /// A camera take recorded with a main clip stays in step with it: it moves when that clip moves.
+    var linkedClip: UUID?
+    /// Frames from this file's first frame to the linked clip's source frame shown at the same moment.
+    var linkOffset = 0
+
+    var count: Int { end - first }
+    var stop: Int { start + count }
+    var isFullFrame: Bool { box == CGRect(x: 0, y: 0, width: 1, height: 1) }
+    static let fullFrame = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    init(file: URL, first: Int, end: Int, start: Int) {
+        self.file = file
+        self.first = first
+        self.end = end
+        self.start = start
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        file = try c.decode(URL.self, forKey: .file)
+        first = try c.decode(Int.self, forKey: .first)
+        end = try c.decode(Int.self, forKey: .end)
+        start = try c.decode(Int.self, forKey: .start)
+        box = try c.decodeIfPresent(CGRect.self, forKey: .box) ?? Self.fullFrame
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0
+        borderWidth = try c.decodeIfPresent(Double.self, forKey: .borderWidth) ?? 0
+        borderColor = try c.decodeIfPresent(String.self, forKey: .borderColor) ?? "#FFFFFF"
+        shadow = ShadowStyle.decode(c, .shadow, fallback: .layer)
+        backdrop = try c.decodeIfPresent(Backdrop.self, forKey: .backdrop) ?? Backdrop()
+        row = try c.decodeIfPresent(Int.self, forKey: .row) ?? 0
+        rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        mask = try c.decodeIfPresent(MaskShape.self, forKey: .mask) ?? .rectangle
+        // Before rounded rectangles had their own shape, a rectangle's corner radius rounded it.
+        if mask == .rectangle && cornerRadius > 0 { mask = .roundedRectangle }
+        feather = try c.decodeIfPresent(Double.self, forKey: .feather) ?? 0
+        crop = try c.decodeIfPresent(ContentCrop.self, forKey: .crop) ?? .none
+        audio = try c.decodeIfPresent(ClipAudio.self, forKey: .audio) ?? ClipAudio()
+        effects = try c.decodeIfPresent([VideoEffect].self, forKey: .effects) ?? []
+        effectsBypassed = try c.decodeIfPresent(Bool.self, forKey: .effectsBypassed) ?? false
+        linkedClip = try c.decodeIfPresent(UUID.self, forKey: .linkedClip)
+        linkOffset = try c.decodeIfPresent(Int.self, forKey: .linkOffset) ?? 0
+    }
+
+    /// Overlay rows: each clip's row (0 is the row just above the main clips) and how many rows.
+    static func rows(_ layers: [LayerClip]) -> (row: [UUID: Int], count: Int) {
+        // Each clip takes the row it asks for, or the first row above it that's free for its time.
+        var taken: [Int: [ClosedRange<Int>]] = [:]
+        var placed: [UUID: Int] = [:]
+        for clip in layers.sorted(by: { ($0.row, $0.start, $0.stop) < ($1.row, $1.start, $1.stop) }) {
+            let span = clip.start...max(clip.start, clip.stop - 1)
+            var r = max(0, clip.row)
+            while taken[r, default: []].contains(where: { $0.overlaps(span) }) { r += 1 }
+            taken[r, default: []].append(span)
+            placed[clip.id] = r
+        }
+        // Close up empty rows, keeping the order.
+        let used = Set(placed.values).sorted()
+        let index = Dictionary(uniqueKeysWithValues: used.enumerated().map { ($1, $0) })
+        return (placed.mapValues { index[$0] ?? 0 }, used.count)
+    }
+
+    /// Bottom to top: higher rows draw over lower ones, and within a row later clips over earlier.
+    static func drawOrder(_ layers: [LayerClip]) -> [LayerClip] {
+        let rows = rows(layers).row
+        return layers.sorted { (rows[$0.id] ?? 0, $0.start) < (rows[$1.id] ?? 0, $1.start) }
+    }
+}
+
+struct Zoom: Codable, Identifiable {
+    enum Transition: String, Codable, CaseIterable { case cut, ease }
+    var id = UUID()
+    var first: Int
+    var end: Int
+    var box: CGRect
+    /// Ease is stored for the editor; render and export still cut.
+    var transition: Transition = .cut
+
+    /// The most a zoom magnifies. Smaller boxes would only enlarge recorded pixels into blur.
+    static let maxScale: CGFloat = 4
+
+    /// How much this zoom magnifies, 1× to 4×.
+    var scale: CGFloat { min(Self.maxScale, 1 / max(0.0001, max(box.width, box.height))) }
+
+    init(first: Int, end: Int, box: CGRect) {
+        self.first = first
+        self.end = end
+        self.box = Self.fitted(box)
+    }
+
+    /// Grows a box around its centre so it never asks for more than 4×, and keeps it inside the frame.
+    static func fitted(_ box: CGRect) -> CGRect {
+        guard box.width.isFinite, box.height.isFinite, box.width > 0, box.height > 0 else {
+            return CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        }
+        let side = max(box.width, box.height)
+        let grow = side < 1 / maxScale ? (1 / maxScale) / side : 1
+        let w = min(1, box.width * grow), h = min(1, box.height * grow)
+        let x = min(max(0, box.midX - w / 2), 1 - w), y = min(max(0, box.midY - h / 2), 1 - h)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        first = try c.decode(Int.self, forKey: .first)
+        end = try c.decode(Int.self, forKey: .end)
+        box = Self.fitted(try c.decode(CGRect.self, forKey: .box))
+        transition = try c.decodeIfPresent(Transition.self, forKey: .transition) ?? .cut
+    }
+}
+
+/// A step: a titled section of the edit, starting at an edit frame and running to the next step. Called a
+/// chapter in code and in saved projects; the app says "step" everywhere. It's also a section of the tutorial page.
+struct Chapter: Codable, Identifiable {
+    var id = UUID()
+    var start: Int
+    var title: String
+    var color: Int
+    /// What the viewer does in this step.
+    var instruction = ""
+    /// Describes the step's screenshot for people who can't see it.
+    var alt = ""
+    /// The alt text was drafted by the app and nobody has checked it yet.
+    var altDraft = false
+    /// The screenshot's frame, counted from the step's start. Nil picks the middle of the step.
+    var still: Int?
+    /// Draws the instruction into the video while the step plays.
+    var showCaption = false
+    var onPage = true
+
+    init(start: Int, title: String, color: Int) {
+        self.start = start; self.title = title; self.color = color
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        start = try c.decode(Int.self, forKey: .start)
+        title = try c.decode(String.self, forKey: .title)
+        color = try c.decodeIfPresent(Int.self, forKey: .color) ?? 0
+        instruction = try c.decodeIfPresent(String.self, forKey: .instruction) ?? ""
+        alt = try c.decodeIfPresent(String.self, forKey: .alt) ?? ""
+        altDraft = try c.decodeIfPresent(Bool.self, forKey: .altDraft) ?? false
+        still = try c.decodeIfPresent(Int.self, forKey: .still)
+        showCaption = try c.decodeIfPresent(Bool.self, forKey: .showCaption) ?? false
+        onPage = try c.decodeIfPresent(Bool.self, forKey: .onPage) ?? true
+    }
+}
+
+/// How a text item looks. Sizes are in output pixels (the 1080 × 1920 frame), so the preview and
+/// the export draw it the same way.
+struct TextStyle: Codable, Equatable {
+    enum Weight: String, Codable, CaseIterable, Identifiable {
+        case regular, medium, semibold, bold, heavy, black
+        var id: String { rawValue }
+        var title: String { rawValue.capitalized }
+        var font: Font.Weight {
+            switch self {
+            case .regular: .regular
+            case .medium: .medium
+            case .semibold: .semibold
+            case .bold: .bold
+            case .heavy: .heavy
+            case .black: .black
+            }
+        }
+        var ns: NSFont.Weight {
+            switch self {
+            case .regular: .regular
+            case .medium: .medium
+            case .semibold: .semibold
+            case .bold: .bold
+            case .heavy: .heavy
+            case .black: .black
+            }
+        }
+        /// NSFontManager's 0–15 weight scale.
+        var managerWeight: Int {
+            switch self {
+            case .regular: 5
+            case .medium: 6
+            case .semibold: 8
+            case .bold: 9
+            case .heavy: 11
+            case .black: 12
+            }
+        }
+    }
+    enum Alignment: String, Codable, CaseIterable, Identifiable {
+        case leading, center, trailing
+        var id: String { rawValue }
+        var title: String { switch self { case .leading: "Left"; case .center: "Center"; case .trailing: "Right" } }
+        var symbol: String { switch self { case .leading: "text.alignleft"; case .center: "text.aligncenter"; case .trailing: "text.alignright" } }
+        var text: TextAlignment { switch self { case .leading: .leading; case .center: .center; case .trailing: .trailing } }
+        var horizontal: HorizontalAlignment { switch self { case .leading: .leading; case .center: .center; case .trailing: .trailing } }
+    }
+
+    /// Font family name, or "" for the system font.
+    var family = ""
+    var weight = Weight.bold
+    var size: Double = 76
+    var color = "#FFFFFF"
+    var alignment = Alignment.center
+    /// A rounded backing behind the text.
+    var backing = false
+    var backingColor = "#000000"
+    var backingOpacity: Double = 0.6
+    var shadow = ShadowStyle.text
+    /// Distance between wrapped lines, as a multiple of the font's own line height.
+    var lineHeight: Double = 1
+    /// Extra space between letters, in output pixels.
+    var letterSpacing: Double = 0
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = TextStyle()
+        family = try c.decodeIfPresent(String.self, forKey: .family) ?? d.family
+        weight = try c.decodeIfPresent(Weight.self, forKey: .weight) ?? d.weight
+        size = try c.decodeIfPresent(Double.self, forKey: .size) ?? d.size
+        color = try c.decodeIfPresent(String.self, forKey: .color) ?? d.color
+        alignment = try c.decodeIfPresent(Alignment.self, forKey: .alignment) ?? d.alignment
+        backing = try c.decodeIfPresent(Bool.self, forKey: .backing) ?? d.backing
+        backingColor = try c.decodeIfPresent(String.self, forKey: .backingColor) ?? d.backingColor
+        backingOpacity = try c.decodeIfPresent(Double.self, forKey: .backingOpacity) ?? d.backingOpacity
+        shadow = ShadowStyle.decode(c, .shadow, fallback: .text)
+        lineHeight = try c.decodeIfPresent(Double.self, forKey: .lineHeight) ?? d.lineHeight
+        letterSpacing = try c.decodeIfPresent(Double.self, forKey: .letterSpacing) ?? d.letterSpacing
+    }
+
+    /// The font at `scale` (preview points per output pixel).
+    func font(scale: CGFloat) -> Font {
+        let points = max(1, size * scale)
+        if family.isEmpty { return .system(size: points, weight: weight.font) }
+        if let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: weight.managerWeight, size: points) {
+            return Font(font)
+        }
+        return .custom(family, size: points).weight(weight.font)
+    }
+}
+
+/// On-screen text, placed in the output frame and drawn into the export.
+struct TextItem: Codable, Identifiable {
+    var id = UUID()
+    var first: Int
+    var end: Int
+    var text: String
+    /// Centre of the text: 0 at the left or top of the frame, 1 at the right or bottom.
+    var x: Double = 0.5
+    var y: Double = 0.82
+    var style = TextStyle()
+    /// The text box's width as a share of the frame width. Nil fits the text, up to 90% of the frame.
+    var width: Double?
+    /// The box's height as a share of the frame height. Nil fits the text; a set height crops what doesn't fit.
+    var height: Double?
+    /// Clockwise, in degrees, around the box's centre.
+    var rotation: Double = 0
+
+    init(first: Int, end: Int, text: String) {
+        self.first = first
+        self.end = end
+        self.text = text
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        first = try c.decode(Int.self, forKey: .first)
+        end = try c.decode(Int.self, forKey: .end)
+        text = try c.decode(String.self, forKey: .text)
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0.5
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? 0.82
+        style = try c.decodeIfPresent(TextStyle.self, forKey: .style) ?? TextStyle()
+        width = try c.decodeIfPresent(Double.self, forKey: .width)
+        height = try c.decodeIfPresent(Double.self, forKey: .height)
+        rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+    }
+}
+
+/// One text item, styled, at `scale` preview points per output pixel, in its box. Not positioned or rotated.
+struct TextLabel: View {
+    let item: TextItem
+    let scale: CGFloat
+    /// Called with the height the text needs, so the editor can tell when a set box height crops it.
+    var measured: ((CGFloat) -> Void)? = nil
+
+    var body: some View {
+        let style = item.style
+        let boxWidth = item.width.map { CGFloat($0) * renderSize.width * scale }
+        let boxHeight = item.height.map { CGFloat($0) * renderSize.height * scale }
+        let alignment = Alignment(horizontal: style.alignment.horizontal, vertical: .top)
+        Text(item.text.isEmpty ? " " : item.text)
+            .font(style.font(scale: scale))
+            .tracking(style.letterSpacing * scale)
+            .lineHeightMultiple(style.lineHeight)
+            .foregroundStyle(Color(hex: style.color) ?? .white)
+            .multilineTextAlignment(style.alignment.text)
+            .padding(.horizontal, style.backing ? style.size * scale * 0.4 : 0)
+            .padding(.vertical, style.backing ? style.size * scale * 0.18 : 0)
+            .frame(width: boxWidth, alignment: alignment)
+            .frame(maxWidth: boxWidth == nil ? renderSize.width * scale * 0.9 : nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured?($0) }
+            .frame(height: boxHeight, alignment: alignment)
+            .background {
+                if style.backing {
+                    RoundedRectangle(cornerRadius: style.size * scale * 0.3, style: .continuous)
+                        .fill((Color(hex: style.backingColor) ?? .black).opacity(style.backingOpacity))
+                }
+            }
+            // Only a box with a set height crops, and only top and bottom: glyphs that lean past the
+            // sides (italics, heavy weights) still show.
+            .mask {
+                if boxHeight != nil { Rectangle().padding(.horizontal, -style.size * scale) }
+                else { Rectangle().padding(-style.size * scale) }
+            }
+            .shadow(color: style.shadow.on ? (Color(hex: style.shadow.color) ?? .black).opacity(style.shadow.opacity) : .clear,
+                    radius: style.shadow.blur * scale, x: style.shadow.x * scale, y: style.shadow.y * scale)
+    }
+}
+
+extension View {
+    /// Line height as a multiple of the font's; 1 leaves the font's own spacing untouched.
+    @ViewBuilder func lineHeightMultiple(_ factor: Double) -> some View {
+        if abs(factor - 1) < 0.001 { self } else { self.lineHeight(.multiple(factor: factor)) }
+    }
+}
+
+/// Draws one text item into a frame of `size`. The preview and the export both use `TextLabel`, so what
+/// you see in the editor is what the export gets.
+struct TextOverlay: View {
+    let item: TextItem
+    let size: CGSize
+
+    var body: some View {
+        TextLabel(item: item, scale: size.width / renderSize.width)
+            .rotationEffect(.degrees(item.rotation))
+            .position(x: size.width * item.x, y: size.height * item.y)
+            .frame(width: size.width, height: size.height)
+    }
+}
+
+/// Where social apps put their own buttons and captions over a 9:16 video, as a share of the frame.
+/// Approximate: it varies by app and changes over time.
+enum SafeArea {
+    static let rect = CGRect(x: 0.08, y: 0.09, width: 0.73, height: 0.68)
+}
+
+extension Color {
+    /// "#RRGGBB" or "#RRGGBBAA" in sRGB.
+    init?(hex: String) {
+        var text = hex.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("#") { text.removeFirst() }
+        guard text.count == 6 || text.count == 8, let value = UInt64(text, radix: 16) else { return nil }
+        let r, g, b, a: Double
+        if text.count == 8 {
+            r = Double((value >> 24) & 0xFF) / 255; g = Double((value >> 16) & 0xFF) / 255
+            b = Double((value >> 8) & 0xFF) / 255; a = Double(value & 0xFF) / 255
+        } else {
+            r = Double((value >> 16) & 0xFF) / 255; g = Double((value >> 8) & 0xFF) / 255
+            b = Double(value & 0xFF) / 255; a = 1
+        }
+        self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
+    }
+
+    /// "#RRGGBB" in sRGB. Opacity is kept separately where it matters.
+    var hex: String {
+        let c = NSColor(self).usingColorSpace(.sRGB) ?? .white
+        return String(format: "#%02X%02X%02X", Int((c.redComponent * 255).rounded()),
+                      Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+    }
+}
+
+struct Edit: Codable {
+    /// The project's name. Nil until the first clips arrive.
+    var name: String?
+    var clips: [Clip] = []
+    var zooms: [Zoom] = []
+    var chapters: [Chapter] = []
+    var texts: [TextItem] = []
+    /// Clips on the Video track's overlay rows.
+    var layers: [LayerClip] = []
+    /// Recorded input events hidden from the Input track, as "file name@seconds".
+    var hiddenEvents: Set<String> = []
+    /// How clicks and shortcuts look in the video.
+    var inputStyle = InputStyle()
+    /// Clicks or shortcuts styled on their own, by the same key as `hiddenEvents`.
+    var inputOverrides: [String: InputStyle] = [:]
+    /// Clicks or shortcuts nudged in time, by the same key.
+    var inputTiming: [String: InputTiming] = [:]
+    /// The whole mix's level in decibels (the Audio track's volume).
+    var audioVolume: Double = 0
+    /// Sound on its own on the Audio track: detached from a clip, or recorded narration.
+    var sounds: [SoundClip] = []
+    /// Items that move together: each list is one group.
+    var groups: [[EditorModel.Selection]] = []
+    /// Blocks on the Captions track.
+    var captions: [CaptionItem] = []
+    /// How every caption looks.
+    var captionStyle = CaptionStyle()
+    /// Words respelled in the transcript, by "source path@milliseconds". Only the text changes.
+    var wordText: [String: String] = [:]
+    /// Caption keywords set by hand: true emphasizes a word, false keeps it from being picked. Keyed like `wordText`.
+    var captionEmphasis: [String: Bool] = [:]
+    /// The tutorial page's own words, and its step order when it differs from the video's.
+    var page = TutorialPage()
+    /// The main row's length.
+    var mainCount: Int { clips.reduce(0) { $0 + $1.count } }
+    /// The edit's length: the main row, or longer when an overlay plays past its end (over black).
+    var count: Int { max(mainCount, layers.map(\.stop).max() ?? 0, sounds.map(\.stop).max() ?? 0) }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        clips = try c.decodeIfPresent([Clip].self, forKey: .clips) ?? []
+        zooms = try c.decodeIfPresent([Zoom].self, forKey: .zooms) ?? []
+        chapters = try c.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []
+        texts = try c.decodeIfPresent([TextItem].self, forKey: .texts) ?? []
+        layers = try c.decodeIfPresent([LayerClip].self, forKey: .layers) ?? []
+        hiddenEvents = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenEvents) ?? []
+        inputStyle = try c.decodeIfPresent(InputStyle.self, forKey: .inputStyle) ?? InputStyle()
+        inputOverrides = try c.decodeIfPresent([String: InputStyle].self, forKey: .inputOverrides) ?? [:]
+        inputTiming = try c.decodeIfPresent([String: InputTiming].self, forKey: .inputTiming) ?? [:]
+        audioVolume = try c.decodeIfPresent(Double.self, forKey: .audioVolume) ?? 0
+        sounds = try c.decodeIfPresent([SoundClip].self, forKey: .sounds) ?? []
+        groups = try c.decodeIfPresent([[EditorModel.Selection]].self, forKey: .groups) ?? []
+        captions = try c.decodeIfPresent([CaptionItem].self, forKey: .captions) ?? []
+        captionStyle = try c.decodeIfPresent(CaptionStyle.self, forKey: .captionStyle) ?? CaptionStyle()
+        wordText = try c.decodeIfPresent([String: String].self, forKey: .wordText) ?? [:]
+        captionEmphasis = try c.decodeIfPresent([String: Bool].self, forKey: .captionEmphasis) ?? [:]
+        page = try c.decodeIfPresent(TutorialPage.self, forKey: .page) ?? TutorialPage()
+    }
+
+    /// The edit frame where clip `index` starts.
+    func start(of index: Int) -> Int { clips.prefix(index).reduce(0) { $0 + $1.count } }
+
+    /// Keeps linked camera takes in step with their main clips. A take the person moved or trimmed keeps
+    /// its new place as its link; any other follows its clip when the main row changes.
+    mutating func followLinks(from old: Edit) {
+        followSoundLinks(from: old)
+        guard layers.contains(where: { $0.linkedClip != nil }) else { return }
+        var starts: [UUID: (start: Int, first: Int)] = [:]
+        for (i, clip) in clips.enumerated() { starts[clip.id] = (start(of: i), clip.first) }
+        for i in layers.indices {
+            guard let id = layers[i].linkedClip else { continue }
+            guard let anchor = starts[id] else { layers[i].linkedClip = nil; continue }
+            let before = old.layers.first { $0.id == layers[i].id }
+            // The edit's frame where the clip's source frame 0 would be.
+            let origin = anchor.start - anchor.first
+            if let before, before.start != layers[i].start || before.first != layers[i].first || before.linkedClip == nil {
+                layers[i].linkOffset = layers[i].start - origin - layers[i].first
+                continue
+            }
+            var start = origin + layers[i].first + layers[i].linkOffset
+            if start < 0, layers[i].first - start < layers[i].end {
+                layers[i].first -= start
+                start = 0
+            }
+            layers[i].start = max(0, start)
+        }
+    }
+}
+
+extension Edit {
+    /// A sound linked to an overlay moves with it, and the other way round: whichever moved, the other
+    /// moves by the same amount. A link to an overlay that's gone is dropped.
+    mutating func followSoundLinks(from old: Edit) {
+        guard sounds.contains(where: { $0.linkedLayer != nil }) else { return }
+        for i in sounds.indices {
+            guard let id = sounds[i].linkedLayer else { continue }
+            guard let li = layers.firstIndex(where: { $0.id == id }) else { sounds[i].linkedLayer = nil; continue }
+            guard let soundBefore = old.sounds.first(where: { $0.id == sounds[i].id }),
+                  let layerBefore = old.layers.first(where: { $0.id == id }) else { continue }
+            let layerMoved = layers[li].start - layerBefore.start
+            let soundMoved = sounds[i].start - soundBefore.start
+            let layerHead = layers[li].first - layerBefore.first, layerTail = layers[li].end - layerBefore.end
+            let soundHead = sounds[i].first - soundBefore.first, soundTail = sounds[i].end - soundBefore.end
+            if soundMoved == 0 && soundHead == 0 && soundTail == 0 {
+                // The overlay changed: a head trim trims the sound's head too, a tail trim its tail.
+                let head = max(-sounds[i].first, min(layerHead, sounds[i].count - 1))
+                sounds[i].first += head
+                sounds[i].start = max(0, sounds[i].start + layerMoved)
+                sounds[i].end = max(sounds[i].first + 1, min(sounds[i].sourceFrames, sounds[i].end + layerTail))
+            } else if layerMoved == 0 && layerHead == 0 && layerTail == 0 && soundMoved != soundHead {
+                // The sound was moved (not just trimmed): the overlay goes with it.
+                layers[li].start = max(0, layers[li].start + soundMoved - soundHead)
+            }
+        }
+    }
+
+    /// The sounds linked to an overlay.
+    func linkedSounds(of layer: UUID) -> [UUID] { sounds.filter { $0.linkedLayer == layer }.map(\.id) }
+}
+
+enum EditorError: LocalizedError {
+    case invalidVideo(URL), empty, exportUnavailable, exportFailed(String)
+    var errorDescription: String? {
+        switch self {
+        case .invalidVideo(let url): "Can’t read the video in \(url.lastPathComponent)."
+        case .empty: "Add a video first."
+        case .exportUnavailable: "FFmpeg is required for export. Install it with Homebrew (brew install ffmpeg)."
+        case .exportFailed(let detail): "Export failed. \(detail)"
+        }
+    }
+}
+
+@MainActor
+struct Render {
+    /// A start time FFmpeg can seek to: at most the source picture's last frame. Past it, the export
+    /// holds that frame (the sound can run longer than the picture, see `insertHolding`).
+    nonisolated static func seekable(_ t: CMTime, in range: CMTimeRange) -> CMTime {
+        min(t, max(range.start, range.end - time(1)))
+    }
+
+    /// Inserts `frames` of picture from `first`. ScreenCaptureKit writes a frame only when the screen
+    /// changes, so a recording's sound often runs on past its last picture (seconds, when you finish by
+    /// talking over a still screen). Whatever lies past the picture's end holds its last frame.
+    nonisolated private static func insertHolding(_ target: AVMutableCompositionTrack, from source: AVAssetTrack, range: CMTimeRange,
+                                           first: Int, frames: Int, at start: Int) throws {
+        let wanted = CMTimeRange(start: range.start + time(first), duration: time(frames))
+        let usable = wanted.intersection(range)
+        var placed = CMTime.zero
+        if !usable.isEmpty && usable.start == wanted.start {
+            try target.insertTimeRange(usable, of: source, at: time(start))
+            placed = usable.duration
+        }
+        let missing = wanted.duration - placed
+        guard missing > .zero else { return }
+        let last = CMTimeRange(start: max(range.start, range.end - time(1)), end: range.end)
+        let at = time(start) + placed
+        try target.insertTimeRange(last, of: source, at: at)
+        target.scaleTimeRange(CMTimeRange(start: at, duration: last.duration), toDuration: missing)
+    }
+
+    struct Segment {
+        let file: URL
+        let sourceStart: CMTime
+        let frameCount: Int
+        let sourceSize: CGSize
+        let zoom: Zoom?
+        var effects: [VideoEffect] = []
+        /// Buffer pixels to upright pixels (both from the top left), for drawing the effects.
+        var upright: CGAffineTransform = .identity
+    }
+
+    /// An overlay clip as the export draws it.
+    struct LayerSegment {
+        let file: URL
+        let sourceStart: CMTime
+        let frameCount: Int
+        /// The edit frame it starts at.
+        let start: Int
+        /// Output pixels from the top left, before rotation.
+        let box: CGRect
+        /// Degrees clockwise.
+        let rotation: Double
+        /// Where the source sits in the box, from `LayerArt.contentRect`.
+        let content: CGRect
+        let mask: Data
+        let border: Data?
+        let shadow: Data?
+        let backdrop: Backdrop
+        var effects: [VideoEffect] = []
+        var upright: CGAffineTransform = .identity
+        var uprightSize: CGSize = .zero
+    }
+
+    let asset: AVMutableComposition
+    let video: AVVideoComposition
+    let segments: [Segment]
+    let layers: [LayerSegment]
+    /// Each clip's level and fades, for the preview and the export alike. Nil when nothing makes a sound.
+    let audioMix: AVAudioMix?
+    /// The edit's length in frames.
+    let frames: Int
+
+    /// - Parameter muted: the Audio track is hidden, so nothing plays.
+    /// - Parameter silences: spans of each source, in seconds, to leave out of the sound (the mic was muted).
+    init(edit: Edit, muted: Bool = false, silences: [URL: SourceSilence] = [:]) async throws {
+        let asset = AVMutableComposition()
+        guard edit.count > 0, let track = asset.addMutableTrack(
+            withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else { throw EditorError.empty }
+
+        var start = 0
+        var segments: [Segment] = []
+        var spans: [(first: Int, end: Int, size: CGSize, orientation: CGAffineTransform, effects: [VideoEffect], file: URL)] = []
+        // Sound: a recording can hold several audio tracks (microphone, system audio), each kept on its own
+        // composition track so they mix rather than replace each other. Each is placed by the same source
+        // time as the video, so picture and sound stay together through trims, moves and splits.
+        let master: Float = muted ? 0 : Float(pow(10, edit.audioVolume / 20))
+        var mainAudio: [AVMutableCompositionTrack] = []
+        var mixParameters: [CMPersistentTrackID: AVMutableAudioMixInputParameters] = [:]
+        func place(_ file: AVURLAsset, sourceStart: CMTime, frames: Int, at editStart: Int, audio: ClipAudio,
+                   into pool: inout [AVMutableCompositionTrack]) async throws {
+            let tracks = (try? await file.loadTracks(withMediaType: .audio)) ?? []
+            for (k, sourceAudio) in tracks.enumerated() {
+                while pool.count <= k {
+                    guard let made = asset.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return }
+                    pool.append(made)
+                }
+                let target = pool[k]
+                let wanted = CMTimeRange(start: sourceStart, duration: time(frames))
+                let have = try await sourceAudio.load(.timeRange)
+                let usable = wanted.intersection(have)
+                guard !usable.isEmpty else { continue }
+                // Leave out the spans where the mic was muted; what's left keeps its place, so the gaps are silent.
+                var pieces = [usable]
+                let silence = silences[file.url].flatMap { $0.track == nil || $0.track == k ? $0 : nil }
+                for span in silence?.spans ?? [] {
+                    let cut = CMTimeRange(start: CMTime(seconds: span.lowerBound, preferredTimescale: 48_000),
+                                          end: CMTime(seconds: span.upperBound, preferredTimescale: 48_000))
+                    pieces = pieces.flatMap { piece -> [CMTimeRange] in
+                        let overlap = piece.intersection(cut)
+                        guard !overlap.isEmpty else { return [piece] }
+                        return [CMTimeRange(start: piece.start, end: overlap.start), CMTimeRange(start: overlap.end, end: piece.end)]
+                            .filter { $0.duration > .zero }
+                    }
+                }
+                for piece in pieces {
+                    try target.insertTimeRange(piece, of: sourceAudio, at: time(editStart) + (piece.start - wanted.start))
+                }
+                let parameters = mixParameters[target.trackID] ?? AVMutableAudioMixInputParameters(track: target)
+                addVolume(parameters, audio: audio, master: master, start: editStart, frames: frames)
+                mixParameters[target.trackID] = parameters
+            }
+        }
+        for clip in edit.clips {
+            let source = AVURLAsset(url: clip.file)
+            guard let sourceTrack = try await source.loadTracks(withMediaType: .video).first else {
+                throw EditorError.invalidVideo(clip.file)
+            }
+            let (size, orientation) = try await sourceTrack.load(.naturalSize, .preferredTransform)
+            let sourceRange = try await sourceTrack.load(.timeRange)
+            try Self.insertHolding(track, from: sourceTrack, range: sourceRange, first: clip.first, frames: clip.count, at: start)
+            try await place(source, sourceStart: sourceRange.start + time(clip.first), frames: clip.count, at: start,
+                            audio: clip.audio, into: &mainAudio)
+            let end = start + clip.count
+            let zoomEdges = edit.zooms.flatMap { [$0.first, $0.end] }
+            let edges = ([start, end] + Set(zoomEdges.filter { $0 > start && $0 < end })).sorted()
+            for (first, last) in zip(edges, edges.dropFirst()) {
+                let zoom = edit.zooms.last { $0.first <= first && first < $0.end }
+                segments.append(Segment(file: clip.file, sourceStart: Self.seekable(sourceRange.start + time(clip.first + first - start), in: sourceRange),
+                                        frameCount: last - first, sourceSize: CGRect(origin: .zero, size: size)
+                                            .applying(orientation).size, zoom: zoom,
+                                        effects: clip.drawnEffects, upright: Self.upright(size: size, orientation: orientation)))
+            }
+            spans.append((start, end, size, orientation, clip.drawnEffects, clip.file))
+            start = end
+        }
+
+        // Each overlay clip gets its own track, so it can play at the same time as the main sequence.
+        let total = edit.count
+        var layerSpecs: [UUID: LayerSpec] = [:]
+        var layerSegments: [LayerSegment] = []
+        for layer in LayerClip.drawOrder(edit.layers) where layer.start < total {
+            let frames = min(layer.count, total - layer.start)
+            guard frames > 0 else { continue }
+            let source = AVURLAsset(url: layer.file)
+            guard let sourceTrack = try await source.loadTracks(withMediaType: .video).first,
+                  let overlay = asset.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw EditorError.invalidVideo(layer.file)
+            }
+            let (size, orientation) = try await sourceTrack.load(.naturalSize, .preferredTransform)
+            let sourceRange = try await sourceTrack.load(.timeRange)
+            try Self.insertHolding(overlay, from: sourceTrack, range: sourceRange, first: layer.first, frames: frames, at: layer.start)
+            // An overlay's sound gets its own tracks, so it plays over the main clips' sound.
+            var own: [AVMutableCompositionTrack] = []
+            try await place(source, sourceStart: sourceRange.start + time(layer.first), frames: frames, at: layer.start,
+                            audio: layer.audio, into: &own)
+            // The mask, border and shadow are drawn once here, for the preview and the export alike.
+            let box = Self.pixelBox(layer.box)
+            let bounds = CGRect(origin: .zero, size: size).applying(orientation)
+            let content = LayerArt.contentRect(source: bounds.size, box: box.size, crop: layer.crop)
+            let radius = CGFloat(layer.cornerRadius)
+            let mask = LayerArt.mask(layer.mask, size: box.size, radius: radius, feather: layer.feather)
+            let border = LayerArt.border(layer.mask, size: box.size, radius: radius, width: layer.borderWidth,
+                                         color: NSColor(Color(hex: layer.borderColor) ?? .white).cgColor)
+            let shadow = LayerArt.shadow(layer.mask, box: box, radius: radius, rotation: layer.rotation, style: layer.shadow,
+                                         color: NSColor(Color(hex: layer.shadow.color) ?? .black).cgColor, frame: renderSize)
+            let transform = orientation
+                .concatenating(.init(translationX: -bounds.minX, y: -bounds.minY))
+                .concatenating(.init(scaleX: content.width / bounds.width, y: content.height / bounds.height))
+                .concatenating(.init(translationX: content.minX, y: content.minY))
+            layerSpecs[layer.id] = LayerSpec(trackID: overlay.trackID, transform: transform, box: box, rotation: layer.rotation,
+                                             mask: mask.map { CIImage(cgImage: $0) }, border: border.map { CIImage(cgImage: $0) },
+                                             shadow: shadow.map { CIImage(cgImage: $0) },
+                                             backdrop: layer.backdrop.on ? layer.backdrop : nil,
+                                             span: (Double(layer.start) / Double(frameRate), Double(frames) / Double(frameRate)),
+                                             effects: layer.drawnEffects, upright: Self.upright(size: size, orientation: orientation),
+                                             uprightSize: bounds.size, effectKey: layer.file.path)
+            layerSegments.append(LayerSegment(
+                file: layer.file, sourceStart: Self.seekable(sourceRange.start + time(layer.first), in: sourceRange), frameCount: frames, start: layer.start,
+                box: box, rotation: layer.rotation, content: content, mask: mask.map(LayerArt.png) ?? Data(),
+                border: border.map(LayerArt.png), shadow: shadow.map(LayerArt.png), backdrop: layer.backdrop,
+                effects: layer.drawnEffects, upright: Self.upright(size: size, orientation: orientation), uprightSize: bounds.size))
+        }
+
+        // One instruction per stretch where nothing changes: split at clip, zoom and overlay edges.
+        var cuts = Set([0, total] + spans.map(\.first) + edit.zooms.flatMap { [$0.first, $0.end] }
+                       + edit.layers.flatMap { [$0.start, $0.stop] })
+        cuts = cuts.filter { $0 >= 0 && $0 <= total }
+        let ordered = LayerClip.drawOrder(edit.layers)
+        var instructions: [LayerInstruction] = []
+        for (first, last) in zip(cuts.sorted(), cuts.sorted().dropFirst()) {
+            var layers: [LayerSpec] = []
+            if let span = spans.first(where: { $0.first <= first && first < $0.end }) {
+                let zoom = edit.zooms.last { $0.first <= first && first < $0.end }
+                layers.append(LayerSpec(trackID: track.trackID,
+                                        transform: Self.transform(size: span.size, orientation: span.orientation, zoom: zoom),
+                                        box: nil, effects: span.effects,
+                                        upright: Self.upright(size: span.size, orientation: span.orientation),
+                                        uprightSize: CGRect(origin: .zero, size: span.size).applying(span.orientation).size,
+                                        effectKey: span.file.path))
+            }
+            for layer in ordered where layer.start <= first && first < layer.stop {
+                if let spec = layerSpecs[layer.id] { layers.append(spec) }
+            }
+            instructions.append(LayerInstruction(timeRange: CMTimeRange(start: time(first), end: time(last)), layers: layers))
+        }
+        self.asset = asset
+        var configuration = try await AVVideoComposition.Configuration(for: asset, prototypeInstruction: nil)
+        configuration.renderSize = renderSize
+        configuration.frameDuration = time(1)
+        configuration.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+        configuration.customVideoCompositorClass = LayerCompositor.self
+        configuration.instructions = instructions
+        self.video = AVVideoComposition(configuration: configuration)
+        // Detached sound and narration: each on tracks of its own, so they play over everything else.
+        for sound in edit.sounds {
+            var own: [AVMutableCompositionTrack] = []
+            try await place(AVURLAsset(url: sound.file), sourceStart: time(sound.first), frames: sound.count, at: sound.start,
+                            audio: sound.audio, into: &own)
+        }
+        self.segments = segments
+        self.layers = layerSegments
+        self.frames = edit.count
+        if mixParameters.isEmpty {
+            audioMix = nil
+        } else {
+            let mix = AVMutableAudioMix()
+            mix.inputParameters = Array(mixParameters.values)
+            audioMix = mix
+        }
+    }
+
+    /// The track's own turn, moved so the upright picture starts at the origin.
+    nonisolated static func upright(size: CGSize, orientation: CGAffineTransform) -> CGAffineTransform {
+        let bounds = CGRect(origin: .zero, size: size).applying(orientation)
+        return orientation.concatenating(.init(translationX: -bounds.minX, y: -bounds.minY))
+    }
+
+    /// An overlay's box in whole output pixels, even-sized for the encoder.
+    nonisolated static func pixelBox(_ box: CGRect) -> CGRect {
+        let w = max(2, (box.width * renderSize.width / 2).rounded() * 2)
+        let h = max(2, (box.height * renderSize.height / 2).rounded() * 2)
+        return CGRect(x: (box.minX * renderSize.width).rounded(), y: (box.minY * renderSize.height).rounded(), width: w, height: h)
+    }
+
+    nonisolated private static func framing(size: CGSize, zoom: Zoom?) -> (scale: CGFloat, x: CGFloat, y: CGFloat) {
+        let fit = max(renderSize.width / size.width, renderSize.height / size.height)
+        let fullX = (renderSize.width - size.width * fit) / 2
+        let fullY = (renderSize.height - size.height * fit) / 2
+        guard let box = zoom?.box else { return (fit, fullX, fullY) }
+        let scale = min(Zoom.maxScale, 1 / max(box.width, box.height))
+        let x = min(0, max(renderSize.width * (1 - scale), renderSize.width * (0.5 - box.midX * scale)))
+        let y = min(0, max(renderSize.height * (1 - scale), renderSize.height * (0.5 - box.midY * scale)))
+        return (fit * scale, fullX * scale + x, fullY * scale + y)
+    }
+
+    /// Where a point given as shares of the source picture lands in the output, with the zoom on it.
+    nonisolated static func outputPoint(source size: CGSize, x: Double, y: Double, zoom: Zoom?) -> CGPoint {
+        let frame = framing(size: size, zoom: zoom)
+        return CGPoint(x: x * size.width * frame.scale + frame.x, y: y * size.height * frame.scale + frame.y)
+    }
+
+    nonisolated static func transform(size: CGSize, orientation: CGAffineTransform, zoom: Zoom?) -> CGAffineTransform {
+        let bounds = CGRect(origin: .zero, size: size).applying(orientation)
+        let frame = framing(size: bounds.size, zoom: zoom)
+        return orientation
+            .concatenating(.init(translationX: -bounds.minX, y: -bounds.minY))
+            .concatenating(.init(scaleX: frame.scale, y: frame.scale))
+            .concatenating(.init(translationX: frame.x, y: frame.y))
+    }
+
+    func item() -> AVPlayerItem {
+        let item = AVPlayerItem(asset: asset)
+        item.videoComposition = video
+        item.audioMix = audioMix
+        return item
+    }
+
+    /// A text item drawn into a transparent full-frame PNG, shown from `first` up to `end`.
+    struct Overlay: Sendable {
+        let png: Data
+        let first: Int
+        let end: Int
+    }
+
+    /// Draws each text item with the same view the preview uses, at the output size.
+    static func overlays(for texts: [TextItem]) -> [Overlay] {
+        texts.compactMap { item in
+            guard !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let renderer = ImageRenderer(content: TextOverlay(item: item, size: renderSize)
+                .frame(width: renderSize.width, height: renderSize.height))
+            renderer.scale = 1
+            renderer.isOpaque = false
+            guard let image = renderer.cgImage else { return nil }
+            let data = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else { return nil }
+            return Overlay(png: data as Data, first: item.first, end: item.end)
+        }
+    }
+
+    func export(to url: URL, overlays: [Overlay] = [], captions: [Overlay] = [], inputs: [InputMark] = []) async throws {
+        let slices = segments
+        let layers = layers
+        let total = frames
+        // The sound is mixed by AVFoundation with the same volumes and fades the preview plays,
+        // then laid under the picture FFmpeg makes.
+        var sound: URL?
+        if let audioMix {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("demo-it-mix-\(UUID().uuidString).m4a")
+            guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+                throw EditorError.exportFailed("Couldn't mix the sound.")
+            }
+            session.audioMix = audioMix
+            session.timeRange = CMTimeRange(start: .zero, duration: asset.duration)
+            try await session.export(to: file, as: .m4a)
+            sound = file
+        }
+        defer { if let sound { try? FileManager.default.removeItem(at: sound) } }
+        try await Task.detached(priority: .userInitiated) {
+            try Self.encode(slices, layers: layers, overlays: overlays, captions: captions, marks: inputs, sound: sound, total: total, to: url)
+        }.value
+    }
+
+    nonisolated private static func encode(_ segments: [Segment], layers: [LayerSegment], overlays: [Overlay], captions: [Overlay] = [],
+                                           marks: [InputMark], sound: URL? = nil, total: Int = 0, to url: URL) throws {
+        let manager = FileManager.default
+        guard let executable = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].first(where: {
+            manager.isExecutableFile(atPath: $0)
+        }) else {
+            throw EditorError.exportUnavailable
+        }
+        let work = url.deletingLastPathComponent().appendingPathComponent(".social-export-\(UUID().uuidString)")
+        try manager.createDirectory(at: work, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: work) }
+
+        var playlist = ""
+        for (index, segment) in segments.enumerated() {
+            let name = "segment-\(index).mp4"
+            let frame = framing(size: segment.sourceSize, zoom: segment.zoom)
+            let width = Int(ceil(segment.sourceSize.width * frame.scale / 2)) * 2
+            let height = Int(ceil(segment.sourceSize.height * frame.scale / 2)) * 2
+            let x = Int(max(0, -frame.x).rounded())
+            let y = Int(max(0, -frame.y).rounded())
+            // tpad holds the last picture when the sound runs on past the screen's last change.
+            let filter = "fps=30,tpad=stop_mode=clone:stop=\(segment.frameCount),scale=\(width):\(height):flags=lanczos,crop=1080:1920:\(x):\(y),setsar=1"
+            var seconds = String(format: "%.9f", locale: Locale(identifier: "en_US_POSIX"), segment.sourceStart.seconds)
+            var source = segment.file.path
+            if !segment.effects.isEmpty {
+                // Effects are drawn by Core Image into an upright copy of just this stretch, then framed as usual.
+                let baked = work.appendingPathComponent("fx-segment-\(index).mov")
+                try EffectBake.render(file: segment.file, sourceStart: segment.sourceStart, frames: segment.frameCount,
+                                      upright: segment.upright, size: segment.sourceSize, effects: segment.effects, to: baked)
+                source = baked.path
+                seconds = "0"
+            }
+            try ffmpeg(executable, directory: work, arguments: [
+                "-ss", seconds, "-i", source, "-map", "0:v:0", "-an",
+                "-vf", filter, "-frames:v", String(segment.frameCount),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", name
+            ])
+            playlist += "file '\(name)'\n"
+        }
+        try playlist.write(to: work.appendingPathComponent("clips.txt"), atomically: true, encoding: .utf8)
+        let plain = overlays.isEmpty && layers.isEmpty && marks.isEmpty && captions.isEmpty
+        let joined = work.appendingPathComponent(plain ? "export.mp4" : "joined.mp4")
+        try ffmpeg(executable, directory: work, arguments: [
+            "-f", "concat", "-safe", "1", "-i", "clips.txt", "-c", "copy", "-movflags", "+faststart", joined.lastPathComponent
+        ])
+        var temporary = joined
+        if !plain {
+            // One more pass lays the overlay clips, then each text image, over the joined clips.
+            // `n` is the output frame number at 30 fps.
+            var inputs: [String] = ["-i", joined.lastPathComponent]
+            var graph: [String] = []
+            var last = "0:v"
+            // An overlay that runs past the main clips plays over black.
+            let mainFrames = segments.reduce(0) { $0 + $1.frameCount }
+            let extra = (layers.map { $0.start + $0.frameCount }.max() ?? 0) - mainFrames
+            if extra > 0 {
+                graph.append("[0:v]tpad=stop_mode=add:stop=\(extra):color=black[base]")
+                last = "base"
+            }
+            var input = 0
+            func still(_ png: Data, _ name: String, first: Int, end: Int, at origin: CGPoint = .zero) throws {
+                try png.write(to: work.appendingPathComponent(name))
+                input += 1
+                inputs += ["-i", name]
+                let out = "s\(input)"
+                graph.append("[\(last)][\(input):v]overlay=\(Int(origin.x.rounded())):\(Int(origin.y.rounded())):eof_action=repeat:enable='between(n,\(first),\(max(first, end - 1)))'[\(out)]")
+                last = out
+            }
+            for (index, layer) in layers.enumerated() {
+                let end = layer.start + layer.frameCount
+                if layer.backdrop.on {
+                    // Dims (and blurs) everything drawn so far, fading in and out with the overlay.
+                    let b = layer.backdrop
+                    let fmt = { (v: Double) in String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), v) }
+                    let start = Double(layer.start) / Double(frameRate), length = Double(layer.frameCount) / Double(frameRate)
+                    let fade = min(b.fade, length / 2)
+                    func fades(_ from: Double) -> String {
+                        fade > 0 ? ",fade=in:st=\(fmt(from)):d=\(fmt(fade)):alpha=1,fade=out:st=\(fmt(from + length - fade)):d=\(fmt(fade)):alpha=1" : ""
+                    }
+                    if b.blur > 0 {
+                        // A blurred copy shown only while the overlay plays.
+                        graph.append("[\(last)]split[bk\(index)a][bk\(index)b]")
+                        graph.append("[bk\(index)b]gblur=sigma=\(fmt(b.blur)),format=rgba,"
+                                     + "trim=start_frame=\(layer.start):end_frame=\(end),setpts=PTS-STARTPTS+\(fmt(start))/TB\(fades(start))[bk\(index)c]")
+                        graph.append("[bk\(index)a][bk\(index)c]overlay=0:0:eof_action=pass[bk\(index)d]")
+                        last = "bk\(index)d"
+                    }
+                    let hex = String(b.color.dropFirst()).prefix(6)
+                    graph.append("color=c=0x\(hex):s=\(Int(renderSize.width))x\(Int(renderSize.height)):r=\(frameRate):d=\(fmt(length)),"
+                                 + "format=rgba,colorchannelmixer=aa=\(fmt(b.opacity))\(fades(0)),setpts=PTS-STARTPTS+\(fmt(start))/TB[bk\(index)e]")
+                    graph.append("[\(last)][bk\(index)e]overlay=0:0:eof_action=pass[bk\(index)f]")
+                    last = "bk\(index)f"
+                }
+                if let png = layer.shadow { try still(png, "shadow-\(index).png", first: layer.start, end: end) }
+                // The clip in its box: scaled and moved as the crop says, cut to its mask, with its border,
+                // then turned. The mask, border and shadow are the same images the preview draws.
+                let name = "layer-\(index).mov"
+                let mask = "mask-\(index).png"
+                try layer.mask.write(to: work.appendingPathComponent(mask))
+                var sourceInputs = ["-i", mask]
+                let w = Int(layer.box.width), h = Int(layer.box.height)
+                let c = layer.content
+                let cx = max(0, -Int(c.minX)), cy = max(0, -Int(c.minY))
+                let px = max(0, Int(c.minX)), py = max(0, Int(c.minY))
+                let cw = max(2, min(Int(c.width) - cx, w - px)), ch = max(2, min(Int(c.height) - cy, h - py))
+                // With the background removed, the copy has its own alpha: the box's mask multiplies it.
+                let cutout = layer.effects.cutsOut
+                var filter = "[0:v]fps=30,tpad=stop_mode=clone:stop=\(layer.frameCount),scale=\(Int(c.width)):\(Int(c.height)):flags=lanczos,setsar=1,format=rgba,"
+                    + "crop=\(cw):\(ch):\(cx):\(cy),pad=\(w):\(h):\(min(px, w - cw)):\(min(py, h - ch)):color=\(cutout ? "black@0" : "black")[v];"
+                    + "[1:v]format=gray,scale=\(w):\(h)[m];"
+                    + (cutout ? "[v]split[v1][v2];[v2]alphaextract[va];[va][m]blend=all_mode=multiply[am];[v1][am]alphamerge[a]"
+                              : "[v][m]alphamerge[a]")
+                var tail = "a"
+                if let border = layer.border {
+                    try border.write(to: work.appendingPathComponent("border-\(index).png"))
+                    sourceInputs += ["-i", "border-\(index).png"]
+                    filter += ";[a][2:v]overlay=0:0[b]"
+                    tail = "b"
+                }
+                if layer.rotation != 0 {
+                    let angle = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), layer.rotation * .pi / 180)
+                    filter += ";[\(tail)]rotate=\(angle):ow='ceil(rotw(\(angle))/2)*2':oh='ceil(roth(\(angle))/2)*2':c=none:bilinear=1[r]"
+                    tail = "r"
+                }
+                var seconds = String(format: "%.9f", locale: Locale(identifier: "en_US_POSIX"), layer.sourceStart.seconds)
+                var source = layer.file.path
+                if !layer.effects.isEmpty {
+                    let baked = work.appendingPathComponent("fx-layer-\(index).mov")
+                    try EffectBake.render(file: layer.file, sourceStart: layer.sourceStart, frames: layer.frameCount,
+                                          upright: layer.upright, size: layer.uprightSize, effects: layer.effects, to: baked)
+                    source = baked.path
+                    seconds = "0"
+                }
+                try ffmpeg(executable, directory: work, arguments: ["-ss", seconds, "-i", source] + sourceInputs + [
+                    "-filter_complex", filter,
+                    "-map", "[\(tail)]", "-an", "-frames:v", String(layer.frameCount),
+                    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", name
+                ])
+                input += 1
+                inputs += ["-i", name]
+                let start = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(layer.start) / Double(frameRate))
+                graph.append("[\(input):v]setpts=PTS-STARTPTS+\(start)/TB[l\(input)]")
+                // Placed by its centre, which stays put however far it's turned.
+                graph.append("[\(last)][l\(input)]overlay=x='\(layer.box.midX)-w/2':y='\(layer.box.midY)-h/2':eof_action=pass[v\(input)]")
+                last = "v\(input)"
+            }
+            // Clicks and shortcuts: the same images the preview draws. A click is a short run of frames.
+            for (index, mark) in marks.enumerated() {
+                if mark.click {
+                    let count = max(1, mark.end - mark.first)
+                    var side = 0
+                    for f in 0..<count {
+                        guard let image = InputArt.click(mark.style, progress: CGFloat(f) / CGFloat(count)) else { continue }
+                        side = image.width
+                        try LayerArt.png(image).write(to: work.appendingPathComponent(String(format: "click-%d-%03d.png", index, f)))
+                    }
+                    guard side > 0 else { continue }
+                    input += 1
+                    inputs += ["-framerate", String(frameRate), "-i", "click-\(index)-%03d.png"]
+                    let start = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(mark.first) / Double(frameRate))
+                    graph.append("[\(input):v]setpts=PTS-STARTPTS+\(start)/TB[c\(input)]")
+                    graph.append("[\(last)][c\(input)]overlay=x=\(Int((mark.point.x - CGFloat(side) / 2).rounded())):y=\(Int((mark.point.y - CGFloat(side) / 2).rounded())):eof_action=pass[v\(input)]")
+                    last = "v\(input)"
+                } else if let keys = mark.keys, let image = InputArt.keys(keys, style: mark.style) {
+                    let centre = InputArt.keyCentre(mark.style, row: mark.row)
+                    try still(LayerArt.png(image), "keys-\(index).png", first: mark.first, end: mark.end,
+                              at: CGPoint(x: centre.x - CGFloat(image.width) / 2, y: centre.y - CGFloat(image.height) / 2))
+                }
+            }
+            for (index, overlay) in overlays.enumerated() {
+                try still(overlay.png, "text-\(index).png", first: overlay.first, end: overlay.end)
+            }
+            if !captions.isEmpty {
+                // Captions are one stream of stills: each image held for its frames, a clear one between,
+                // so a long transcript adds one input rather than hundreds.
+                let fmt = { (frames: Int) in String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(frames) / Double(frameRate)) }
+                try CaptionText.clearFrame().write(to: work.appendingPathComponent("caption-clear.png"))
+                var list = "ffconcat version 1.0\n"
+                var at = 0
+                // A look that comes back (a word's state, a blink) reuses its file.
+                var names: [Data: String] = [:]
+                for caption in captions.sorted(by: { $0.first < $1.first }) {
+                    let first = max(at, caption.first), end = max(first, caption.end)
+                    guard end > first else { continue }
+                    if first > at { list += "file 'caption-clear.png'\nduration \(fmt(first - at))\n" }
+                    let name = names[caption.png] ?? "caption-\(names.count).png"
+                    if names[caption.png] == nil {
+                        names[caption.png] = name
+                        try caption.png.write(to: work.appendingPathComponent(name))
+                    }
+                    list += "file '\(name)'\nduration \(fmt(end - first))\n"
+                    at = end
+                }
+                // The last entry is listed again so its duration counts, then the picture goes clear.
+                list += "file 'caption-clear.png'\nduration \(fmt(1))\nfile 'caption-clear.png'\n"
+                try list.write(to: work.appendingPathComponent("captions.txt"), atomically: true, encoding: .utf8)
+                input += 1
+                inputs += ["-f", "concat", "-safe", "0", "-i", "captions.txt"]
+                graph.append("[\(input):v]fps=\(frameRate),format=rgba,setpts=PTS-STARTPTS[cap]")
+                graph.append("[\(last)][cap]overlay=0:0:eof_action=pass:repeatlast=0[captioned]")
+                last = "captioned"
+            }
+            temporary = work.appendingPathComponent("export.mp4")
+            try ffmpeg(executable, directory: work, arguments: inputs + [
+                "-filter_complex", graph.joined(separator: ";"), "-map", "[\(last)]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart", temporary.lastPathComponent
+            ])
+        }
+        if let sound {
+            // Picture as made; sound as AAC at 48 kHz, padded with silence if the picture runs longer.
+            let muxed = work.appendingPathComponent("with-sound.mp4")
+            // Sound that runs past the picture (narration over the end) plays over black.
+            let pictureFrames = max(segments.reduce(0) { $0 + $1.frameCount }, layers.map { $0.start + $0.frameCount }.max() ?? 0)
+            let pad = total - pictureFrames
+            let video: [String] = pad > 0
+                ? ["-vf", "tpad=stop_mode=add:stop=\(pad):color=black", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p"]
+                : ["-c:v", "copy"]
+            try ffmpeg(executable, directory: work, arguments: [
+                "-i", temporary.lastPathComponent, "-i", sound.path, "-map", "0:v:0", "-map", "1:a:0"] + video + [
+                "-af", "apad", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest",
+                "-movflags", "+faststart", muxed.lastPathComponent
+            ])
+            temporary = muxed
+        }
+        if manager.fileExists(atPath: url.path) {
+            _ = try manager.replaceItemAt(url, withItemAt: temporary)
+        } else {
+            try manager.moveItem(at: temporary, to: url)
+        }
+    }
+
+    nonisolated private static func ffmpeg(_ executable: String, directory: URL, arguments: [String]) throws {
+        let process = Process()
+        let errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.currentDirectoryURL = directory
+        process.arguments = ["-nostdin", "-hide_banner", "-loglevel", "error"] + arguments
+        process.standardError = errors
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        let detail = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            throw EditorError.exportFailed(String(decoding: detail, as: UTF8.self))
+        }
+    }
+}
+
+struct PlayerSurface: NSViewRepresentable {
+    let player: AVPlayer
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.wantsLayer = true
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspect
+        view.layer = layer
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+#if !RENDER_CHECK
+/// Finished recordings wait here until the editor window is open to take them.
+@MainActor
+final class PendingClips {
+    static let shared = PendingClips()
+    private var files: [URL] = []
+    func put(_ more: [URL]) { files += more }
+    func take() -> [URL] { defer { files = [] }; return files }
+}
+
+extension Notification.Name {
+    /// Posted after finished recordings are queued in `PendingClips`.
+    static let demoItClipsReady = Notification.Name("demoItClipsReady")
+}
+
+/// Lets AppKit code open SwiftUI windows. The menu commands fill it in at launch.
+@MainActor
+final class WindowOpener {
+    static let shared = WindowOpener()
+    var openEditor: () -> Void = {}
+    var openWelcome: () -> Void = {}
+    var closeWelcome: () -> Void = {}
+    var openSettings: () -> Void = {}
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var observers: [NSObjectProtocol] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // The app opens to the welcome window. The editor and the capture bar never open together on their own.
+        NSLog("demo it: Screen Recording preflight %@", CGPreflightScreenCaptureAccess() ? "granted" : "not granted")
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: .demoItCaptureFinished, object: nil, queue: .main) { note in
+            let files = note.object as? [URL] ?? []
+            Task { @MainActor in
+                PendingClips.shared.put(files)
+                if !EditorModel.shared.restoreEditor() { WindowOpener.shared.openEditor() }
+                NotificationCenter.default.post(name: .demoItClipsReady, object: nil)
+            }
+        })
+        // Closing the bar without recording goes back to where you were: the editor, or the welcome window.
+        observers.append(center.addObserver(forName: .demoItCaptureClosed, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                if !EditorModel.shared.restoreEditor() {
+                    if EditorModel.shared.edit.clips.isEmpty { WindowOpener.shared.openWelcome() } else { WindowOpener.shared.openEditor() }
+                }
+            }
+        })
+    }
+
+    /// Files opened with demo it (Finder, the Dock icon, or `open -a`): projects open, movies become clips.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let files = urls.filter { $0.isFileURL }
+        guard !files.isEmpty else { return }
+        guard !CaptureCoordinator.shared.model.isCapturing else { return }
+        CaptureCoordinator.shared.model.close(recorded: true)
+        WindowOpener.shared.closeWelcome()
+        // A project file (double-clicked in Finder) opens as the project; movies are added as clips.
+        if let project = files.first(where: ProjectFile.isProject) {
+            EditorModel.shared.newProject()
+            EditorModel.shared.openEdit(project)
+            WindowOpener.shared.openEditor()
+            return
+        }
+        let movies = files
+        PendingClips.shared.put(movies)
+        WindowOpener.shared.openEditor()
+        NotificationCenter.default.post(name: .demoItClipsReady, object: nil)
+    }
+
+    /// Closing the editor or the bar keeps demo it running in the Dock.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Clicking the Dock icon with nothing open brings back the welcome window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows && !CaptureCoordinator.shared.model.isOpen {
+            if !EditorModel.shared.restoreEditor() { WindowOpener.shared.openWelcome() }
+        }
+        return true
+    }
+}
+
+@main
+struct DemoIt: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    init() {
+        // Launch always starts at the welcome window. Without this, macOS reopens whatever was open at the last
+        // quit, which brought back the full editor (and, before, the capture bar) on its own.
+        UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true, "NSQuitAlwaysKeepsWindows": false])
+    }
+
+    var body: some Scene {
+        Window("Welcome to demo it", id: "welcome") { WelcomeView(model: .shared) }
+            .windowStyle(.hiddenTitleBar)
+            .windowResizability(.contentSize)
+            .defaultPosition(.center)
+            .defaultLaunchBehavior(.presented)
+            .restorationBehavior(.disabled)
+        Window("demo it", id: "editor") { EditorView(model: .shared) }
+            .defaultSize(width: 1440, height: 900)
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+            .commands { DemoItCommands() }
+        Settings { SettingsView() }
+    }
+}
+#endif

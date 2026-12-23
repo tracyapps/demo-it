@@ -1,0 +1,50 @@
+@use "tokens" as *;
+
+.site-header {
+  --focus: #fff;
+  background: $plum;
+  color: #fff;
+
+  &__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 2rem;
+    padding-block: 1.25rem;
+  }
+
+  &__logo img {
+    width: auto;
+    height: 3.25rem;
+  }
+}
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 clamp(1rem, 2.5vw, 1.75rem);
+  list-style: none;
+
+  a {
+    display: block;
+    padding-block: 0.6rem;
+    color: inherit;
+    font-size: 1rem;
+    text-decoration: none;
+
+    &:hover { text-decoration: underline; }
+  }
+}
+
+.site-footer {
+  padding-block: 2rem;
+  font-size: 1rem;
+
+  .wrap {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem 2rem;
+  }
+}

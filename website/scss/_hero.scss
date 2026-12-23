@@ -1,0 +1,115 @@
+@use "tokens" as *;
+
+.hero {
+  --focus: #fff;
+  overflow: clip;
+  padding-block-end: clamp(2rem, 4vw, 3.5rem);
+  background: linear-gradient(170deg, $plum 25%, $plum-light);
+  color: #fff;
+
+  &__intro {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.5rem clamp(2rem, 6vw, 5rem);
+    margin-block: clamp(2.5rem, 5vw, 4rem);
+
+    p {
+      flex: 0 1 36rem;
+      font-size: clamp(1.2rem, 1rem + 0.8vw, 1.5rem);
+      line-height: 1.45;
+    }
+  }
+
+  // The real capture bar, ready to record.
+  &__bar {
+    width: 100%;
+
+    // On phones it runs off the left, so the Record button stays big enough to read.
+    @media (max-width: 40rem) {
+      width: auto;
+      max-width: none;
+      height: 3rem;
+      margin-inline-start: calc(100vw - var(--gutter) * 2 - 3rem * 1712 / 117);
+    }
+  }
+}
+
+// The headline is the logo, drawn around live text. Every measurement is in em,
+// taken from _design/logo-dark.svg (1em = 200 units there), so it scales as one piece.
+.headline {
+  padding-block-start: clamp(2rem, 5vw, 4rem);
+
+  &__ask {
+    display: block;
+    font-size: clamp(1.9rem, 6.2vw, 4.5rem);
+    line-height: 1.1;
+  }
+
+  &__name {
+    position: relative;
+    display: inline-block;
+    margin-block: 0.02em 0.1em;
+    padding-inline-start: 0.783em;
+    font-size: clamp(3.6rem, 19.5vw, 15rem);
+    line-height: 1;
+    white-space: nowrap;
+    word-spacing: -0.127em;
+  }
+
+  &__frame,
+  &__drag {
+    position: absolute;
+    inset: 0.214em 0.643em -0.031em 0;
+  }
+
+  &__frame { border: max(0.02em, 2px) dotted $pink; }
+
+  &__drag { pointer-events: none; }
+
+  // The pointer rests just inside the frame's top left corner.
+  &__drag img {
+    position: absolute;
+    top: 0.12em;
+    left: 0.35em;
+    width: 0.674em;
+    max-width: none;
+    filter: drop-shadow(-0.02em 0.03em 0.07em rgb(0 0 0 / 0.7));
+  }
+
+  &__i { position: relative; }
+
+  // The record button, in place of the dot on the i.
+  &__i::after {
+    content: "";
+    position: absolute;
+    top: 0.318em; // from the top of the letters' own box
+    left: 0.145em;
+    width: 0.24em;
+    height: 0.24em;
+    border: max(0.012em, 1.5px) solid #fff;
+    border-radius: 50%;
+    background: $pink;
+    translate: -50% -50%;
+  }
+
+  // Once, on load: the frame is dragged out from its bottom right corner, then the record button lands.
+  @include motion-ok {
+    &__frame { animation: drag-frame 1s 0.3s cubic-bezier(0.5, 0, 0.15, 1) backwards; }
+    &__drag { animation: drag-pointer 1s 0.3s cubic-bezier(0.5, 0, 0.15, 1) backwards; }
+    &__i::after { animation: press-record 0.35s 1.3s cubic-bezier(0.3, 1.6, 0.6, 1) backwards; }
+  }
+}
+
+@keyframes drag-frame {
+  from { clip-path: inset(100% 0 0 100%); }
+  to { clip-path: inset(0); }
+}
+
+@keyframes drag-pointer {
+  from { translate: 88% 80%; }
+}
+
+@keyframes press-record {
+  from { scale: 0; }
+}

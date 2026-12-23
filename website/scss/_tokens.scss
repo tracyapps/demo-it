@@ -1,0 +1,76 @@
+// Colors come from app/Brand.swift, and each keeps the job it has in the app:
+//   pink    the logo and recording, nothing else
+//   violet  links, buttons and focus
+//   green   "this one, now": what's selected or active
+// Each timeline track also has its own color, always shown with its name.
+
+$pink: #d90054;
+$plum: #221030;
+$plum-light: #4b1252;
+$green: #8fff4d; // the swatch green; the app uses #5aff00 for small marks
+$ink: #0a0a0a;
+
+@mixin dark {
+  @media (prefers-color-scheme: dark) { @content; }
+}
+
+@mixin more-contrast {
+  @media (prefers-contrast: more) { @content; }
+}
+
+@mixin motion-ok {
+  @media (prefers-reduced-motion: no-preference) { @content; }
+}
+
+:root {
+  color-scheme: light dark;
+
+  --page: #ffffff;
+  --raised: #f0ecf5;
+  --card: #ffffff;
+  --text: #221030;
+  --text-soft: #54465f;
+  --line: #d3cadd;
+  --violet: #7e22ce;
+  --violet-text: #6d1bb5;
+  --live: #2b7a00;
+
+  --zoom: #0b63c9;
+  --text-track: #a84b00;
+  --captions: #7a2bd0;
+  --input: #b3127f;
+  --video: #00736b;
+  --audio: #7d5a00;
+
+  --display: "Days One", "Arial Black", system-ui, sans-serif;
+  --body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  --gutter: clamp(1.25rem, 5vw, 4rem);
+  --section: clamp(4rem, 10vw, 8rem);
+
+  @include dark {
+    --page: #130e19;
+    --raised: #1f1629;
+    --card: #1a1422;
+    --text: #ffffff;
+    --text-soft: #c9bed6;
+    --line: #3a2d49;
+    --violet: #9333ea;
+    --violet-text: #c38bff;
+    --live: #5aff00;
+
+    --zoom: #4db2ff;
+    --text-track: #ff9a3d;
+    --captions: #b98aff;
+    --input: #ff6bd0;
+    --video: #2fd9c8;
+    --audio: #f5cf47;
+  }
+
+  @include more-contrast {
+    --text-soft: var(--text);
+    --line: #6b5c7c;
+
+    @include dark { --line: #9c8bb0; }
+  }
+}

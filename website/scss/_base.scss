@@ -1,0 +1,87 @@
+@use "tokens" as *;
+
+@font-face {
+  font-family: "Days One";
+  src: url("../fonts/days-one.woff2") format("woff2");
+  font-display: swap;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  accent-color: var(--live);
+  scroll-padding-top: 1.5rem;
+  text-size-adjust: 100%;
+
+  @include motion-ok { scroll-behavior: smooth; }
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 1.125rem/1.6 var(--body);
+}
+
+h1, h2, h3, p, ul, dl, dd, figure, fieldset { margin: 0; padding: 0; }
+
+h1, h2 {
+  font-family: var(--display);
+  font-weight: 400; // Days One has one weight
+  text-wrap: balance;
+}
+
+h2 {
+  font-size: clamp(2rem, 1.2rem + 3vw, 3.5rem);
+  line-height: 1.08;
+  letter-spacing: -0.01em;
+}
+
+h3 {
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+p { max-width: 62ch; text-wrap: pretty; }
+
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+a { color: var(--violet-text); text-underline-offset: 0.2em; }
+
+:focus-visible {
+  outline: 3px solid var(--focus, var(--violet-text));
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+main:focus { outline: none; } // only focused by the skip link
+
+.skip-link {
+  position: absolute;
+  z-index: 1;
+  inset: 0.5rem auto auto 0.5rem;
+  padding: 0.75rem 1.25rem;
+  background: #fff;
+  color: $plum;
+
+  &:not(:focus) { clip-path: inset(50%); }
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 3.25rem;
+  padding: 0.5rem 1.75rem;
+  border: 2px solid transparent; // becomes visible in forced colors
+  border-radius: 0.9rem;
+  background: var(--violet);
+  color: #fff;
+  font-weight: 650;
+  text-decoration: none;
+
+  &:hover { text-decoration: underline; }
+}

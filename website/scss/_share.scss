@@ -1,0 +1,17 @@
+@use "tokens" as *;
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+  list-style: none;
+
+  li {
+    padding: 0.3rem 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: 0.4rem;
+    background: var(--card);
+    font: 0.95rem/1.5 ui-monospace, Menlo, Consolas, monospace;
+  }
+}
