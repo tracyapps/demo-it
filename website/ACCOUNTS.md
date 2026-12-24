@@ -46,6 +46,14 @@ All of this is at [dash.cloudflare.com](https://dash.cloudflare.com) and [resend
    | `RESEND_API_KEY` | The key from step 3 |
    | `INVITED_EMAILS` | Who can make an account, separated by commas |
 
+   If the site still says accounts aren't open, `demoit.app/api/v1/me` lists the ones it can't see. Terminal always saves to the right place. Run one line at a time, and paste the value when it asks:
+
+   ```sh
+   npx wrangler secret put AUTH_SECRET --name demoit
+   npx wrangler secret put RESEND_API_KEY --name demoit
+   npx wrangler secret put INVITED_EMAILS --name demoit
+   ```
+
 7. Sign in at `demoit.app/account`.
 
 ## Later
