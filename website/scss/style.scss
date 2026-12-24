@@ -1,4 +1,4 @@
-// demoit.app
+// demoit.app and my.demoit.app
 // Build once:  npm run build      Rebuild on save:  npm run watch
 
 @use "tokens";
@@ -11,3 +11,6 @@
 @use "transcript";
 @use "share";
 @use "access";
+@use "forms";
+@use "account";
+@use "people";

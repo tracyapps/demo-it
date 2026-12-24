@@ -1,0 +1,172 @@
+@use "tokens" as *;
+
+// my.demoit.app: profiles and tutorials.
+
+// MARK: Profile
+
+.profile-header {
+  min-height: clamp(6rem, 16vw, 12rem);
+  background: linear-gradient(170deg, $plum 25%, $plum-light);
+
+  img {
+    width: 100%;
+    max-height: 25rem;
+    aspect-ratio: 4;
+    object-fit: cover;
+  }
+}
+
+.profile {
+  display: grid;
+  gap: 1.5rem clamp(1.5rem, 4vw, 3rem);
+
+  @media (min-width: 44rem) { grid-template-columns: auto 1fr; }
+
+  .stack { padding-block-start: 1.5rem; }
+
+  &__avatar {
+    display: grid;
+    place-items: center;
+    width: clamp(7rem, 14vw, 11rem);
+    height: auto;
+    aspect-ratio: 1;
+    margin-block-start: -3.5rem;
+    border: 0.35rem solid var(--page);
+    border-radius: 50%;
+    background: var(--violet);
+    color: #fff;
+    font: 4rem/1 var(--display);
+  }
+
+  &__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    list-style: none;
+
+    a {
+      display: block;
+      padding: 0.45rem 1.1rem;
+      border: 1.5px solid var(--violet-text);
+      border-radius: 2rem;
+      overflow-wrap: anywhere;
+    }
+  }
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  gap: clamp(1.75rem, 4vw, 3rem);
+  list-style: none;
+}
+
+// The whole card opens the post, but only its title is a link, so it's read out once.
+.card {
+  position: relative;
+
+  h3 { margin: 0.9rem 0 0.25rem; overflow-wrap: anywhere; }
+  h3 + p { margin: 0; } // over .stack
+  h3 a::after { content: ""; position: absolute; inset: 0; }
+  h3 a:focus-visible { outline: none; }
+  &:has(a:focus-visible) { outline: 3px solid var(--violet-text); outline-offset: 6px; border-radius: 0.75rem; }
+  p { color: var(--text-soft); font-size: 1rem; }
+
+  // Tall, wide and square videos all fit the same frame.
+  &__picture {
+    display: grid;
+    place-items: center;
+    aspect-ratio: 16 / 11;
+    padding: 0.75rem;
+    border-radius: 0.75rem;
+    background: linear-gradient(170deg, $plum 25%, $plum-light);
+    overflow: hidden;
+
+    img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+  }
+}
+
+// MARK: Tutorial
+
+.tutorial {
+  max-width: 58rem;
+  padding-block: clamp(2.5rem, 6vw, 5rem) 2.5rem;
+
+  &__eyebrow { color: var(--violet-text); font-weight: 650; }
+  &__by { color: var(--text-soft); }
+  &__intro { font-size: 1.25rem; }
+
+  &__video {
+    margin-block: 2.5rem;
+    border-radius: 0.75rem;
+    background: $plum;
+    overflow: hidden;
+
+    video {
+      display: block;
+      width: auto;
+      max-width: 100%;
+      height: auto;
+      max-height: min(75vh, 40rem);
+      margin-inline: auto;
+    }
+  }
+
+  &__transcript {
+    padding-block-start: 1.5rem;
+    border-block-start: 1px solid var(--line);
+
+    summary { padding-block: 0.5rem; font-weight: 650; cursor: pointer; }
+    h2 { margin-block: 1.5rem 0.4rem; font: 650 1.15rem/1.3 var(--body); }
+  }
+
+  &__report { padding-block-end: 2.5rem; max-width: 58rem; font-size: 1rem; }
+}
+
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: grid;
+    gap: 1.5rem 2.5rem;
+    padding-block: 2.25rem;
+    border-block-start: 1px solid var(--line);
+    scroll-margin-block-start: 1rem;
+
+    @media (min-width: 44rem) {
+      grid-template-columns: 1fr minmax(0, auto);
+
+      > img { max-width: 26rem; }
+    }
+  }
+
+  img {
+    width: auto;
+    max-height: 26rem;
+    border: 1px solid var(--line);
+    border-radius: 0.75rem;
+  }
+
+  h2 { font: 650 1.4rem/1.3 var(--body); overflow-wrap: anywhere; }
+  &__words > * + * { margin-block-start: 0.6rem; }
+
+  &__number {
+    display: inline-grid;
+    place-items: center;
+    min-width: 2.2rem;
+    height: 2.2rem;
+    margin-inline-end: 0.4rem;
+    padding-inline: 0.4rem;
+    border-radius: 2rem;
+    background: var(--text);
+    color: var(--page);
+    font-size: 1.1rem;
+  }
+}
+
+@media print {
+  .tutorial__video, .steps__watch, .tutorial__report, .site-footer { display: none; }
+  .steps li { break-inside: avoid; }
+}

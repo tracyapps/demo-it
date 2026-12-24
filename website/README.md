@@ -1,6 +1,6 @@
 # demoit.app website
 
-One page of plain HTML and SCSS. No JavaScript, and nothing loads from anyone else's servers.
+The home page is plain HTML and SCSS. Accounts, profiles and published tutorials are made by the code in `server/`: see [ACCOUNTS.md](ACCOUNTS.md). No page runs JavaScript in the browser, and nothing loads from anyone else's servers.
 
 | To change | Edit |
 | --- | --- |
@@ -18,7 +18,8 @@ One page of plain HTML and SCSS. No JavaScript, and nothing loads from anyone el
 cd website
 npm install       # once
 npm run watch     # rebuilds the CSS each time you save
-npm run preview   # in a second tab: the site as Cloudflare serves it, at localhost:8787
+npm run preview   # in a second tab: the site and accounts, at localhost:8787
+npm test          # checks accounts, privacy and publishing
 ```
 
 ## Publish it
@@ -32,7 +33,7 @@ One-time setup, at [dash.cloudflare.com](https://dash.cloudflare.com):
    - **Project name:** `demoit` (must match `name` in `wrangler.jsonc`)
    - **Production branch:** `main`
    - **Build command:** `npm run build`
-   - **Deploy command:** `npx wrangler deploy`
+   - **Deploy command:** `npm run deploy` (needs the setup in [ACCOUNTS.md](ACCOUNTS.md))
    - **Root directory** (may be under advanced settings): `website`
 3. Save and deploy. The deploy connects demoit.app by itself. If it reports a DNS conflict, delete the old record for `demoit.app` under **DNS** and retry.
 4. Optional: in **Settings** → **Builds** → **Build watch paths**, include `website/*`, so pushes that only touch the app don't rebuild the site.
@@ -46,4 +47,4 @@ Delete the `X-Robots-Tag: noindex` line in `public/_headers`. Until then the sit
 - The headline is the logo drawn around live text. Its measurements are in `em`, so change the font size and everything follows. The word "it" has to stay at the end: the record button covers the dot of its i.
 - The transcript example works through `:has()` and checkboxes. If you change its words, change the counts and lengths in the HTML too.
 - Screenshots are crops from the app, with a light and dark pair where the app has both.
-- `_headers` blocks scripts and outside files. If you ever add either, allow it there or it won't load.
+- `_headers` blocks scripts and outside files on the home page. The other pages get the same rules from `server/lib/security.js`. If you ever add either, allow it there or it won't load.

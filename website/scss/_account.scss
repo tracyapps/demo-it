@@ -1,0 +1,96 @@
+@use "tokens" as *;
+
+// Headings in the account are smaller than on the home page: these are pages to get things done.
+.wrap--form, .wrap--narrow, .tutorial, .profile {
+  h1 { font-size: clamp(2rem, 1.4rem + 2.2vw, 3.25rem); line-height: 1.1; overflow-wrap: anywhere; }
+  h2 { font-size: clamp(1.4rem, 1.2rem + 0.8vw, 1.85rem); line-height: 1.2; }
+}
+.wrap--form > h2 { margin-block-start: 2rem; }
+
+.site-nav {
+  align-items: center;
+
+  // Where you are: green is "this one, now", with an underline so it isn't only color.
+  [aria-current="page"] {
+    text-decoration: underline 3px $green;
+    text-underline-offset: 0.4em;
+  }
+
+  &__button {
+    padding: 0.6rem 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 1rem;
+    cursor: pointer;
+
+    &:hover { text-decoration: underline; }
+  }
+}
+
+.posts { list-style: none; }
+
+.post-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  padding-block: 1.25rem;
+  border-block-start: 1px solid var(--line);
+
+  > :first-child { flex: 1 1 18rem; min-width: 0; }
+
+  h2 { font: 650 1.25rem/1.3 var(--body); letter-spacing: 0; overflow-wrap: anywhere; }
+  h3 { margin: 0; }
+  h3 + p { margin: 0; } // over .stack
+  p { color: var(--text-soft); }
+}
+
+.badge {
+  padding: 0.2rem 0.8rem;
+  border: 1.5px solid var(--line);
+  border-radius: 2rem;
+  font-size: 1rem;
+  font-weight: 650;
+
+  &--public { border-color: var(--live); }
+}
+
+.step-edit {
+  display: grid;
+  gap: 1.25rem 1.75rem;
+  padding-block-start: 1.25rem;
+  border-block-start: 1px solid var(--line);
+
+  legend { float: left; width: 100%; font-size: 1.15rem; }
+
+  img {
+    width: auto;
+    max-height: 18rem;
+    border: 1px solid var(--line);
+    border-radius: 0.6rem;
+  }
+
+  @media (min-width: 44rem) {
+    grid-template-columns: 11rem 1fr;
+    align-items: start;
+
+    legend { grid-column: 1 / -1; }
+    > .stack:nth-child(2) { grid-column: 1 / -1; } // no picture for this step
+  }
+}
+
+.picture-edit {
+  display: grid;
+  gap: 1rem;
+  justify-items: start;
+  padding-block: 1.5rem;
+  border-block-start: 1px solid var(--line);
+
+  .form { width: 100%; gap: 1rem; }
+  h3 { margin: 0; }
+
+  &__avatar { width: 8rem; border-radius: 50%; }
+  &__header { width: 100%; border-radius: 0.75rem; }
+}

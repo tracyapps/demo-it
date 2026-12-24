@@ -1,14 +1,56 @@
-// Cloudflare settings for demoit.app.
-// The site is only files: everything in public/ is served as it is. No code runs on Cloudflare's side.
+// Cloudflare settings for demoit.app and my.demoit.app.
+//
+// One Worker answers both addresses:
+//   demoit.app      the website (files in public/), accounts, and the app's upload service
+//   my.demoit.app   published profiles and tutorials, and nothing else
+// The code is in server/. Setup steps are in ACCOUNTS.md.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "demoit",               // must match the Worker's name in the Cloudflare dashboard
+  "main": "server/index.js",
   "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Each deploy makes sure both addresses point here, so there's no DNS to set up by hand.
+  "routes": [
+    { "pattern": "demoit.app", "custom_domain": true },
+    { "pattern": "my.demoit.app", "custom_domain": true }
+  ],
+  "workers_dev": false,           // no copies of the site at workers.dev addresses
+  "preview_urls": false,
+
   "assets": {
     "directory": "./public",
-    "not_found_handling": "404-page"
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    // Pages go through server/ first. Plain files skip it, so they stay free and keep working if it breaks.
+    // The app's update list (appcast.xml) is one of those.
+    "run_worker_first": ["/*", "!/css/*", "!/images/*", "!/fonts/*", "!/appcast.xml"]
   },
-  // Each deploy makes sure demoit.app points here, so there's no DNS to set up by hand.
-  "routes": [{ "pattern": "demoit.app", "custom_domain": true }],
+
+  // Accounts, profiles and the words of each tutorial.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "demoit", "database_id": "PASTE-THE-DATABASE-ID-HERE" }
+  ],
+  // Videos and pictures.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "demoit-files" }],
+  // Resizes profile pictures and removes hidden details such as where a photo was taken.
+  "images": { "binding": "IMAGES" },
+
+  // Settings that are fine to show in public. Secrets are listed in ACCOUNTS.md and never go in this file.
+  "vars": {
+    "SITE_ORIGIN": "https://demoit.app",
+    "MY_ORIGIN": "https://my.demoit.app",
+    "SIGNUPS": "invite",          // "invite": only addresses in the INVITED_EMAILS secret. "open": anyone
+    "SEARCH_ENGINES": "off",      // "on" lets search engines list public pages. Unlisted ones never are
+    "EMAIL_FROM": "demo it <accounts@demoit.app>",
+    "CONTACT_EMAIL": "",          // shown on the privacy and terms pages, and gets page reports
+    "EMAILS_PER_DAY": "60",       // Resend's free plan allows 100 a day, shared with EXP [design]
+    "STORAGE_PER_PERSON_MB": "1000",
+    "VIDEO_LIMIT_MB": "500"
+  },
+
+  "triggers": { "crons": ["20 9 * * *"] }, // once a day: clears expired codes and abandoned uploads
+  "observability": { "enabled": true, "traces": { "enabled": true } },
   "send_metrics": false           // no usage tracking from the deploy tool
 }
