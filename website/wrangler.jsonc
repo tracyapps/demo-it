@@ -50,6 +50,8 @@
     "VIDEO_LIMIT_MB": "500"
   },
 
+  "keep_vars": true,              // a deploy leaves anything added in the dashboard alone
+
   "triggers": { "crons": ["20 9 * * *"] }, // once a day: clears expired codes and abandoned uploads
   "observability": { "enabled": true, "traces": { "enabled": true } },
   "send_metrics": false           // no usage tracking from the deploy tool

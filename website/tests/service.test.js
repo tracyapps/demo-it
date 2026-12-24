@@ -310,5 +310,7 @@ test('before the secrets are added, the site works and says accounts aren’t op
   try {
     const get = async (path) => (await early.send(early.site + path)).status;
     assert.deepEqual([await get('/'), await get('/privacy'), await get('/account/sign-in'), await get('/api/v1/me')], [200, 200, 503, 503]);
+    const { error } = (await early.send(`${early.site}/api/v1/me`)).json();
+    assert.deepEqual([error.missing, error.unknown], [['AUTH_SECRET', 'RESEND_API_KEY', 'INVITED_EMAILS'], 0]);
   } finally { await early.stop(); }
 });

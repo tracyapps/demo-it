@@ -12,6 +12,10 @@ import { api } from './api.js';
 import { connect } from './connect.js';
 import { signIn } from './sign-in.js';
 
+const SECRETS = ['AUTH_SECRET', 'RESEND_API_KEY', 'INVITED_EMAILS'];
+const SETTINGS = ['DB', 'FILES', 'IMAGES', 'ASSETS', 'SITE_ORIGIN', 'MY_ORIGIN', 'SIGNUPS', 'SEARCH_ENGINES', 'EMAIL_FROM', 'CONTACT_EMAIL',
+  'EMAILS_PER_DAY', 'STORAGE_PER_PERSON_MB', 'VIDEO_LIMIT_MB'];
+
 export const site = new Hono({ strict: false });
 
 site.onError((error, c) => {
@@ -26,7 +30,12 @@ pages.use(siteHeaders);
 // Until the secrets are added (see ACCOUNTS.md), everything but plain pages says so instead of breaking.
 pages.use(async (c, next) => {
   if (c.env.AUTH_SECRET || ['/privacy', '/terms'].includes(c.req.path)) return next();
-  if (c.req.path.startsWith('/api/')) return c.json({ error: { code: 'not_open', message: 'Accounts aren’t open yet.' } }, 503);
+  // Names the settings that are missing, to help with setup. Never shows a value, or a name we don't know (it could be a pasted secret).
+  if (c.req.path.startsWith('/api/')) {
+    const missing = SECRETS.filter((name) => !c.env[name]);
+    const unknown = Object.keys(c.env).filter((name) => !SECRETS.includes(name) && !SETTINGS.includes(name)).length;
+    return c.json({ error: { code: 'not_open', message: 'Accounts aren’t open yet.', missing, unknown } }, 503);
+  }
   return c.html(message({ heading: 'Accounts aren’t open yet', text: 'We’re still setting them up. demo it works on your Mac without one.' }), 503);
 });
 pages.route('/api/v1', api); // the app signs its requests with a key, so it comes before the form check
