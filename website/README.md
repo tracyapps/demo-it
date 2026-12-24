@@ -30,7 +30,7 @@ One-time setup, at [dash.cloudflare.com](https://dash.cloudflare.com):
 
 1. **Workers & Pages** → **Create application** → **GitHub** → pick `demo-it`. If it isn't listed, give Cloudflare's GitHub app access to it.
 2. Fill in:
-   - **Project name:** `demo-it` (must match `name` in `wrangler.jsonc`)
+   - **Project name:** `demoit` (must match `name` in `wrangler.jsonc`)
    - **Production branch:** `main`
    - **Build command:** `npm run build`
    - **Deploy command:** `npm run deploy` (needs the setup in [ACCOUNTS.md](ACCOUNTS.md))

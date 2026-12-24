@@ -6,7 +6,7 @@
 // The code is in server/. Setup steps are in ACCOUNTS.md.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "demo-it",              // must match the Worker's name in the Cloudflare dashboard
+  "name": "demoit",               // must match the Worker's name in the Cloudflare dashboard
   "main": "server/index.js",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],

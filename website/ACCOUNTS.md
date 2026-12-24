@@ -34,7 +34,7 @@ All of this is at [dash.cloudflare.com](https://dash.cloudflare.com) and [resend
 1. **Database.** Create a D1 database named `demoit`. Copy its ID into `database_id` in `wrangler.jsonc`. The ID isn't a secret.
 2. **Files.** Turn on R2 and create a bucket named `demoit-files`. Leave public access off.
 3. **Email.** In Resend, add the domain `demoit.app`, and add the DNS records it shows to Cloudflare. Then make an API key that can only send, and only from that domain.
-4. **Deploying.** In the `demo-it` Worker, under **Settings** → **Builds**:
+4. **Deploying.** In the `demoit` Worker, under **Settings** → **Builds**:
    - Change the deploy command to `npm run deploy`. It updates the database, then publishes.
    - The API token that builds use can't change D1 databases unless you add that. Edit the token and add **Account → D1 → Edit**.
 5. **Publish.** Merge into `main`. Pages that need an account say "Accounts aren't open yet" until step 6.
