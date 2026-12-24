@@ -51,7 +51,8 @@ final class EditorModel: ObservableObject {
     }
 
     enum Track: String, CaseIterable, Identifiable {
-        case zoom = "Zoom", text = "Text", caption = "Captions", input = "Input", video = "Video", audio = "Audio"
+        // In the order the timeline shows them. Captions sit under Audio, next to the words they come from.
+        case zoom = "Zoom", text = "Text", input = "Input", video = "Video", audio = "Audio", caption = "Captions"
         var id: String { rawValue }
     }
 
@@ -73,7 +74,7 @@ final class EditorModel: ObservableObject {
             case .transcript: "A wide transcript beside the preview"
             case .framing: "A large preview with the inspector and timeline"
             case .review: "Just the preview and playback"
-            case .vertical: "A tall preview on the right of all the panels, with a shorter timeline"
+            case .vertical: "The preview on the right at full height, best for vertical video, with a shorter timeline"
             }
         }
     }
@@ -123,6 +124,7 @@ final class EditorModel: ObservableObject {
             if !wordsOnly { scheduleRender() }
             noteChange()
             if !wordsOnly { transcripts.sync(speechSources) }
+            endCropIfAway()
         }
     }
     private var linking = false
@@ -143,6 +145,8 @@ final class EditorModel: ObservableObject {
     @Published var pageAppearance = PageAppearance.system
     /// The sheet that checks and exports the tutorial page.
     @Published var exportingPage = false
+    /// The sheet that makes a new project from this one.
+    @Published var copyingProject = false
     /// The step whose text is being drafted on this Mac.
     @Published var drafting: UUID?
     /// Every source's words, transcribed on this Mac.
@@ -150,7 +154,11 @@ final class EditorModel: ObservableObject {
     let captionTiming = CaptionTimingCache()
     /// The item the inspector shows. Others selected with it (⇧/⌘-click, a drag box, a group) are in `extra`.
     @Published var selection: Selection? {
-        didSet { if !keepExtra && !extra.isEmpty { extra = [] } }
+        didSet {
+            arrowsMove = false   // The preview takes them back when it's the one picking.
+            if !keepExtra && !extra.isEmpty { extra = [] }
+            endCropIfAway()
+        }
     }
     /// The drag box on the timeline, in its coordinates, while it's drawn.
     @Published var marquee: CGRect?
@@ -166,9 +174,18 @@ final class EditorModel: ObservableObject {
     @Published var snapFrame: Int?
     /// The overlay clip whose crop is being edited in the preview.
     @Published var croppingLayer: UUID?
+    /// Its crop when crop mode began, for Cancel.
+    var cropBefore: ContentCrop?
+    /// Goes up to give the preview the keyboard.
+    @Published var focusPreview = 0
+    /// The arrow keys move the selection in the preview, since that's where it was last clicked, dragged or picked.
+    /// Picking or scrubbing in the timeline gives them back to the playhead.
+    var arrowsMove = false
+    /// Where the preview's cut-outs are solid.
+    private(set) var cutouts = CutoutShapes()
     /// Set when the text tool adds text, so the inspector's text box takes the keyboard.
     @Published var focusTextEditor = false
-    @Published var tool: Tool = .select { didSet { if tool != .framing { framingZoom = nil } } }
+    @Published var tool: Tool = .select { didSet { if tool != .framing { framingZoom = nil }; endCropIfAway() } }
     /// The last layout and view are kept between launches.
     @Published var layout: Layout = Layout(rawValue: UserDefaults.standard.integer(forKey: "editor.lastLayout")) ?? .edit {
         didSet { UserDefaults.standard.set(layout.rawValue, forKey: "editor.lastLayout") }
@@ -177,12 +194,15 @@ final class EditorModel: ObservableObject {
         didSet {
             UserDefaults.standard.set(viewMode.rawValue, forKey: "editor.lastView")
             if viewMode == .steps { enterSteps() }
+            endCropIfAway()
         }
     }
-    @Published var frame = 0
+    @Published var frame = 0 { didSet { if frame != oldValue { endCropIfAway() } } }
     @Published var rate: Float = 0
     @Published var pixelsPerFrame: CGFloat = 3
     /// Dragged edges snap to nearby edit points. ⌘ while dragging does the opposite.
+    /// Whether a drag snaps now: ⌘ does the opposite of the setting.
+    var snapsNow: Bool { snapping != NSEvent.modifierFlags.contains(.command) }
     @Published var snapping = UserDefaults.standard.object(forKey: "editor.snapping") as? Bool ?? true {
         didSet { UserDefaults.standard.set(snapping, forKey: "editor.snapping") }
     }
@@ -190,11 +210,14 @@ final class EditorModel: ObservableObject {
         // Hiding the Audio track mutes the preview and the export.
         didSet { if hidden.contains(.audio) != oldValue.contains(.audio) { scheduleRender() } }
     }
-    @Published var locked: Set<Track> = []
+    @Published var locked: Set<Track> = [] { didSet { endCropIfAway() } }
     @Published var folded: Set<UUID> = []
     @Published var guide = false
     /// The project file this edit was opened from or last saved to.
-    @Published var fileURL: URL?
+    @Published var fileURL: URL? { didSet { projectFiles[project] = fileURL } }
+    /// Which project is open, and each one's file, so an undo that goes back to another project saves to that one's.
+    private var project = UUID()
+    private var projectFiles: [UUID: URL] = [:]
     /// The timeline frame under the pointer, for right-click commands that act "here".
     var pointerFrame: Int?
     /// How many sub-rows the Text track and the Video track's overlay rows need.
@@ -330,11 +353,11 @@ final class EditorModel: ObservableObject {
 
     @discardableResult func addCameraTakes(_ takes: [(file: URL, start: Int)]) async -> [UUID] {
         var added: [LayerClip] = []
-        let style = PresenterStyle.current
+        let style = PresenterStyle.current, canvas = edit.canvas
         for take in takes {
             guard let length = try? await load(take.file) else { continue }
             var layer = LayerClip(file: take.file, first: 0, end: length, start: take.start)
-            if style.removeBackground { style.apply(to: &layer) }
+            if style.removeBackground { style.apply(to: &layer, source: sourceSizes[take.file], canvas: canvas) }
             added.append(layer)
         }
         guard !added.isEmpty else { return [] }
@@ -346,7 +369,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// The camera take recorded with each new screen clip, as an overlay linked to it.
-    func cameraLayers(for clips: [Clip], startingAt offset: Int) async -> [LayerClip] {
+    func cameraLayers(for clips: [Clip], startingAt offset: Int, canvas: VideoShape) async -> [LayerClip] {
         var layers: [LayerClip] = []
         var start = offset
         let style = PresenterStyle.current
@@ -359,7 +382,7 @@ final class EditorModel: ObservableObject {
             layer.linkedClip = clip.id
             layer.linkOffset = shift
             // The mic is in the screen clip; the camera file has no sound of its own.
-            style.apply(to: &layer)
+            style.apply(to: &layer, source: sourceSizes[file], canvas: canvas)
             layers.append(layer)
         }
         return layers
@@ -452,7 +475,7 @@ final class EditorModel: ObservableObject {
             AccessibilityNotification.Announcement(status).post()
             let token = UUID()
             statusToken = token
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(4, Double(status.count) / 10)) { [weak self] in
                 guard let self, self.statusToken == token, !self.statusIsError else { return }
                 self.status = ""
             }
@@ -493,51 +516,57 @@ final class EditorModel: ObservableObject {
     /// Marks the edit as matching what's on disk, after opening or starting a project.
     private func markClean(_ url: URL?) {
         autosaveTask?.cancel()
-        savedData = url == nil ? nil : try? encoded()
+        savedData = url == nil ? nil : try? Self.encoded(edit)
         saveState = .clean
     }
 
-    private func encoded() throws -> Data {
+    static func encoded(_ edit: Edit) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(edit)
     }
 
-    /// Saves now if autosave is on and something changed. A project that was never saved goes to
-    /// ~/Movies/demo it, beside its recordings.
+    /// Where a project that was never saved goes: beside its recordings.
+    static var autosaveFolder: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/demo it") }
+
+    /// Saves now if autosave is on and something changed.
     func autosave() {
         autosaveTask?.cancel()
         guard Self.autosaveOn, saveState == .dirty, !edit.clips.isEmpty else { return }
-        guard let data = try? encoded() else { return }
-        if data == savedData { saveState = .clean; return }
-        if let url = fileURL { write(data, to: url); return }
-        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/demo it")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let base = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        var url = folder.appendingPathComponent("\(base).\(ProjectFile.ext)")
-        var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = folder.appendingPathComponent("\(base) \(n).\(ProjectFile.ext)"); n += 1
-        }
-        write(data, to: url)
-        if fileURL == url { status = "Autosaving to Movies › demo it › \(url.lastPathComponent)" }
+        saveIfNeeded()
     }
 
-    /// Writes the project file in place. Small JSON, so it's quick enough to do right away.
-    private func write(_ data: Data, to url: URL) {
+    /// Saves what isn't on disk yet, to the project's own file or a new one in `autosaveFolder`. False if it couldn't.
+    @discardableResult func saveIfNeeded() -> Bool {
+        autosaveTask?.cancel()
+        do {
+            let data = try Self.encoded(edit)
+            if data == savedData, fileURL != nil { saveState = .clean; return true }
+            if let url = fileURL { return write(data, to: url) }
+            guard write(data, to: nil) else { return false }
+            if let url = fileURL { status = "Autosaving to Movies › demo it › \(url.lastPathComponent)" }
+            return true
+        } catch { fail(error.localizedDescription); return false }
+    }
+
+    /// Writes the project file in place, or a new one when there's no `url`. Small JSON, so it's quick enough to do right away.
+    @discardableResult private func write(_ data: Data, to url: URL?) -> Bool {
         saveState = .saving
         do {
-            try data.write(to: url, options: .atomic)
+            if let url { try data.write(to: url, options: .atomic) }
+            let saved = try url ?? ProjectFile.create(data, named: title, in: Self.autosaveFolder)
             savedData = data
-            fileURL = url
-            RecentProjects.add(url)
+            fileURL = saved
+            RecentProjects.add(saved)
             saveState = .saved
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                 if self?.saveState == .saved { self?.saveState = .clean }
             }
+            return true
         } catch {
             saveState = .dirty
-            fail("Couldn't save \(url.lastPathComponent): \(error.localizedDescription)")
+            fail("Couldn't save \(url?.lastPathComponent ?? title): \(error.localizedDescription)")
+            return false
         }
     }
     /// The project's name, kept in the edit. It starts as the first recording's folder name.
@@ -571,11 +600,11 @@ final class EditorModel: ObservableObject {
 
     let player = AVPlayer()
     var visibleWidth: CGFloat = 900
-    private var undoStack: [Edit] = []
-    private var redoStack: [Edit] = []
+    private var undoStack: [(edit: Edit, project: UUID)] = []
+    private var redoStack: [(edit: Edit, project: UUID)] = []
     private var renderTask: Task<Void, Never>?
     private var observer: Any?
-    var scrubbing = false
+    var scrubbing = false { didSet { if scrubbing { arrowsMove = false } } }
 
     init() {
         for layout in Layout.allCases {
@@ -681,6 +710,7 @@ final class EditorModel: ObservableObject {
     /// Starts an empty project. Undo brings the previous one back.
     func newProject() {
         player.pause()
+        autosave()
         if !edit.clips.isEmpty || edit.name != nil {
             checkpoint()
             edit = Edit()
@@ -689,6 +719,7 @@ final class EditorModel: ObservableObject {
         folded = []
         frame = 0
         status = ""
+        project = UUID()
         fileURL = nil
         markClean(nil)
     }
@@ -848,13 +879,16 @@ final class EditorModel: ObservableObject {
         var marks: [InputMark] = []
         var badges: [InputMark] = []
         for (item, span) in placed {
-            let style = inputStyle(item.key)
+            // Sized for a picture 1080 pixels on its short side, like text.
+            var style = inputStyle(item.key)
+            style.clickSize *= edit.canvas.unit
+            style.keySize *= edit.canvas.unit
             if item.click {
                 guard let x = item.event.x, let y = item.event.y, let size = sourceSize(item.file) else { continue }
                 let zoom = edit.zooms.last { $0.first <= span.first && span.first < $0.end }
                 let ripple = item.event.modifiers == nil ? span.end : span.first + max(1, style.clickFrames)
                 marks.append(InputMark(key: item.key, first: span.first, end: ripple, click: true,
-                                       keys: nil, point: Render.outputPoint(source: size, x: x, y: y, zoom: zoom), style: style))
+                                       keys: nil, point: Render.outputPoint(source: size, x: x, y: y, zoom: zoom, canvas: edit.canvas), style: style))
                 guard let mods = item.event.modifiers else { continue }
                 badges.append(InputMark(key: item.key + "#keys", first: span.first, end: span.end, click: false,
                                         keys: mods + (item.event.drag == true ? " Drag" : " Click"), point: .zero, style: style))
@@ -916,7 +950,7 @@ final class EditorModel: ObservableObject {
 
     /// Call before a change. A drag calls it once at its start, so the whole drag undoes in one step.
     func checkpoint() {
-        undoStack.append(edit)
+        undoStack.append((edit, project))
         if undoStack.count > 200 { undoStack.removeFirst() }
         redoStack = []
         canUndo = true
@@ -930,8 +964,8 @@ final class EditorModel: ObservableObject {
 
     func undo() {
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(edit)
-        edit = previous
+        redoStack.append((edit, project))
+        restore(previous)
         validateSelection()
         canUndo = !undoStack.isEmpty
         canRedo = true
@@ -939,11 +973,29 @@ final class EditorModel: ObservableObject {
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(edit)
-        edit = next
+        undoStack.append((edit, project))
+        restore(next)
         validateSelection()
         canUndo = true
         canRedo = !redoStack.isEmpty
+    }
+
+    /// Undo can reach back past New Project and Open. The project it returns to gets its own file back, so it's never
+    /// saved over the one that was open.
+    private func restore(_ state: (edit: Edit, project: UUID)) {
+        edit = state.edit
+        guard state.project != project else { return }
+        project = state.project
+        fileURL = projectFiles[project]
+        savedData = nil
+    }
+
+    /// Makes this the first state undo can reach.
+    func forgetUndo() {
+        undoStack = []
+        redoStack = []
+        canUndo = false
+        canRedo = false
     }
 
     private func validateSelection() {
@@ -975,8 +1027,10 @@ final class EditorModel: ObservableObject {
             var preview = snapshot
             if let exclude { preview.zooms.removeAll { $0.id == exclude } }
             do {
-                let render = try await Render(edit: preview, muted: hidden.contains(.audio), silences: micMutes)
+                let shapes = CutoutShapes(after: cutouts)
+                let render = try await Render(edit: preview, muted: hidden.contains(.audio), silences: micMutes, cutouts: shapes)
                 guard !Task.isCancelled else { return }
+                cutouts = shapes
                 let item = render.item()
                 self.player.replaceCurrentItem(with: item)
                 Task { @MainActor [weak item] in
@@ -1378,25 +1432,50 @@ final class EditorModel: ObservableObject {
     func announceLayer(_ id: UUID) {
         guard let layer = edit.layers.first(where: { $0.id == id }) else { return }
         let rows = LayerClip.rows(edit.layers).row
-        let number = (edit.layers.sorted { $0.start < $1.start }.firstIndex { $0.id == id } ?? 0) + 1
-        let text = "Overlay clip \(number), row \((rows[id] ?? 0) + 2), \(layer.isFullFrame ? "full frame" : "inset"), \(shortClock(frames: layer.start)) to \(shortClock(frames: layer.stop))"
+        let text = "\(overlayName(id)), row \((rows[id] ?? 0) + 2), \(layer.isFullFrame ? "full frame" : "inset"), \(shortClock(frames: layer.start)) to \(shortClock(frames: layer.stop))"
         AccessibilityNotification.Announcement(text).post()
     }
 
     // MARK: Snapping
 
-    /// Frames an item's edges snap to while it's dragged: the playhead, the start and end, every clip
-    /// boundary on the main row, chapter starts, and the edges of every other zoom, text and overlay.
-    func snapTargets(excluding item: Selection) -> [Int] {
-        var points = Set([0, edit.mainCount, edit.count, frame])
+    /// Frames an item's edges snap to while it's dragged: the playhead, the start, every clip
+    /// boundary on the main row, chapter starts, and the edges of every other zoom, text and overlay. What moves
+    /// along with the item is left out, or the item would stick to where its partners were a moment ago.
+    func snapTargets(excluding item: Selection, moving: Bool) -> [Int] {
+        var out: Set<Selection> = [item]
+        if moving { out.formUnion(companions(of: item)) }
+        // A camera take and its sound stay together through moves and trims.
+        for one in out {
+            if case .layer(let id) = one { out.formUnion(edit.linkedSounds(of: id).map { .sound($0) }) }
+            if case .sound(let id) = one, let layer = edit.sounds.first(where: { $0.id == id })?.linkedLayer {
+                out.insert(.layer(layer))
+                out.formUnion(edit.linkedSounds(of: layer).map { .sound($0) })
+            }
+        }
+        // Not `edit.count`: when this item is the last one, that's its own end.
+        var points = Set([0, edit.mainCount, frame])
         var start = 0
         for clip in edit.clips { points.insert(start); start += clip.count }
-        for zoom in edit.zooms where item != .zoom(zoom.id) { points.formUnion([zoom.first, zoom.end]) }
-        for text in edit.texts where item != .text(text.id) { points.formUnion([text.first, text.end]) }
-        for caption in edit.captions where item != .caption(caption.id) { points.formUnion([caption.first, caption.end]) }
-        for layer in edit.layers where item != .layer(layer.id) { points.formUnion([layer.start, layer.stop]) }
-        for sound in edit.sounds where item != .sound(sound.id) { points.formUnion([sound.start, sound.stop]) }
+        for zoom in edit.zooms where !out.contains(.zoom(zoom.id)) { points.formUnion([zoom.first, zoom.end]) }
+        for text in edit.texts where !out.contains(.text(text.id)) { points.formUnion([text.first, text.end]) }
+        for caption in edit.captions where !out.contains(.caption(caption.id)) { points.formUnion([caption.first, caption.end]) }
+        for layer in edit.layers where !out.contains(.layer(layer.id)) { points.formUnion([layer.start, layer.stop]) }
+        for sound in edit.sounds where !out.contains(.sound(sound.id)) { points.formUnion([sound.start, sound.stop]) }
         for chapter in edit.chapters { points.insert(chapter.start) }
+        return points.sorted()
+    }
+
+    /// What a main clip's edges snap to while it's trimmed or lifted onto an overlay row: the playhead, the clips
+    /// before it, and everything on the other tracks. Its own end and the clips after it move with it, so not those.
+    func snapTargets(forClip id: UUID) -> [Int] {
+        guard let index = edit.clips.firstIndex(where: { $0.id == id }) else { return [] }
+        var points = Set([0, frame])
+        for i in 0..<index { points.insert(edit.start(of: i)) }
+        for zoom in edit.zooms { points.formUnion([zoom.first, zoom.end]) }
+        for text in edit.texts { points.formUnion([text.first, text.end]) }
+        for caption in edit.captions { points.formUnion([caption.first, caption.end]) }
+        for layer in edit.layers where layer.linkedClip != id { points.formUnion([layer.start, layer.stop]) }
+        for sound in edit.sounds { points.formUnion([sound.start, sound.stop]) }
         return points.sorted()
     }
 
@@ -1548,47 +1627,51 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    /// Turns crop editing in the preview on or off for an overlay.
-    func toggleCrop(_ id: UUID) {
-        if croppingLayer == id { croppingLayer = nil; return }
-        selection = .layer(id)
-        croppingLayer = id
-        status = "Drag the video to choose what shows; drag a corner of the outline to scale it. Return when done."
-    }
-
-    /// Makes the selected overlay full frame (a cutaway) or a smaller box (an inset).
     /// Fill or Fit. Choosing Fit on an inset also shrinks the box to the picture, so its outline and
     /// handles sit on what you can see instead of around empty bars.
     func setLayerFill(_ index: Int, _ fill: Bool) {
         guard edit.layers.indices.contains(index) else { return }
-        change { edit in
-            edit.layers[index].crop.fill = fill
-            if !fill, !edit.layers[index].isFullFrame, let box = fittedBox(edit.layers[index]) { edit.layers[index].box = box }
-        }
+        var layer = edit.layers[index]
+        layer.crop.fill = fill
+        if !fill, !layer.isFullFrame, let box = fittedBox(layer) { layer.box = box }
+        layer.crop = limited(layer.crop, for: layer)
+        change { $0.layers[index] = layer }
     }
 
     /// The box shrunk around the picture it shows in Fit, keeping its centre. Nil when it already fits
     /// or the source's size isn't known yet.
     func fittedBox(_ layer: LayerClip) -> CGRect? {
         guard let source = sourceSize(layer.file), source.width > 0, source.height > 0 else { return nil }
-        let w = layer.box.width * renderSize.width, h = layer.box.height * renderSize.height
+        let w = layer.box.width * canvas.width, h = layer.box.height * canvas.height
         let aspect = source.width / source.height
         let fw = min(w, h * aspect), fh = min(h, w / aspect)
         guard abs(fw - w) > 1 || abs(fh - h) > 1 else { return nil }
-        let box = CGRect(x: (layer.box.midX * renderSize.width - fw / 2) / renderSize.width,
-                         y: (layer.box.midY * renderSize.height - fh / 2) / renderSize.height,
-                         width: fw / renderSize.width, height: fh / renderSize.height)
+        let box = CGRect(x: (layer.box.midX * canvas.width - fw / 2) / canvas.width,
+                         y: (layer.box.midY * canvas.height - fh / 2) / canvas.height,
+                         width: fw / canvas.width, height: fh / canvas.height)
         return box
     }
 
     func fitBoxToPicture(_ index: Int) {
         guard edit.layers.indices.contains(index), let box = fittedBox(edit.layers[index]) else { return }
-        change { $0.layers[index].box = box }
+        setLayerBox(index, box)
     }
 
+    /// Makes an overlay full frame (a cutaway) or a smaller box (an inset). A camera take's inset is where a new
+    /// take lands.
     func setLayerFrame(_ index: Int, inset: Bool) {
         guard edit.layers.indices.contains(index) else { return }
-        change { $0.layers[index].box = inset ? CGRect(x: 0.46, y: 0.04, width: 0.5, height: 0.5) : LayerClip.fullFrame }
+        if inset, CameraTake.isTake(edit.layers[index].file) { placeInCorner(index); return }
+        let box = inset ? CGRect(x: 0.46, y: 0.04, width: 0.5, height: 0.5) : LayerClip.fullFrame
+        guard !inset, CameraTake.isTake(edit.layers[index].file), edit.layers[index].mask != .rectangle else { setLayerBox(index, box); return }
+        // The corner's circle or rounded shape is for the corner; full frame, a camera take fills the picture.
+        let crop = crop(of: edit.layers[index], in: box)
+        change {
+            $0.layers[index].box = box
+            $0.layers[index].crop = crop
+            $0.layers[index].mask = .rectangle
+            $0.layers[index].cornerRadius = 0
+        }
     }
 
     func range(of selection: Selection) -> (Int, Int)? {
@@ -1827,24 +1910,45 @@ final class EditorModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie]
         panel.allowsMultipleSelection = true
+        let details = ImportDetails(project: edit.hasNoContent ? nil : edit.canvas)
+        details.attach(to: panel)
         guard panel.runModal() == .OK else { return }
         add(panel.urls)
     }
 
-    /// Appends movies as clips, from Import or from a finished recording.
-    func add(_ files: [URL]) {
+    /// Appends movies as clips, from Import or from a finished recording. A file that can't be read is left out
+    /// and named, and the rest still come in. `note` is something more to say about them.
+    func add(_ files: [URL], note: String? = nil) {
         // A camera take comes in with its screen clip, not as a main clip of its own.
         let files = files.filter { f in !files.contains { CameraTake.camera(for: $0).standardizedFileURL == f.standardizedFileURL } }
-        guard !files.isEmpty else { return }
+        guard !files.isEmpty else {
+            if let note { fail(note) }
+            return
+        }
         run {
             var imported: [Clip] = []
+            var unreadable: [String] = []
             for file in files {
-                let length = try await self.load(file)
-                imported.append(Clip(file: file, first: 0, end: length))
+                do {
+                    let length = try await self.load(file)
+                    imported.append(Clip(file: file, first: 0, end: length))
+                } catch {
+                    NSLog("demo it: can't import %@: %@", file.path, error.localizedDescription)
+                    unreadable.append(file.lastPathComponent)
+                }
             }
+            defer {
+                let skipped = unreadable.isEmpty ? nil : "Can’t read \(unreadable.formatted(.list(type: .and))), so \(unreadable.count == 1 ? "it was" : "they were") left out."
+                let words = [note, skipped].compactMap { $0 }
+                if !words.isEmpty { self.fail(words.joined(separator: " ")) }
+            }
+            guard !imported.isEmpty else { return }
             let folderName = files.first?.deletingLastPathComponent().lastPathComponent
-            let cameras = await self.cameraLayers(for: imported, startingAt: self.edit.clips.reduce(0) { $0 + $1.count })
+            // The first recording gives a new project its shape. A project with anything in it keeps its own.
+            let shape = self.edit.hasNoContent ? self.sourceSizes[imported[0].file].map(VideoShape.fitting) ?? self.edit.canvas : self.edit.canvas
+            let cameras = await self.cameraLayers(for: imported, startingAt: self.edit.clips.reduce(0) { $0 + $1.count }, canvas: shape)
             self.change { edit in
+                edit.canvas = shape
                 if edit.name == nil { edit.name = folderName }
                 edit.clips.append(contentsOf: imported)
                 edit.layers.append(contentsOf: cameras)
@@ -1861,6 +1965,7 @@ final class EditorModel: ObservableObject {
 
     /// Reads a movie's length in frames, and its recorded input events when they exist.
     func load(_ file: URL) async throws -> Int {
+        guard FileManager.default.fileExists(atPath: file.path) else { throw EditorError.missing(file) }
         let asset = AVURLAsset(url: file)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw EditorError.invalidVideo(file) }
         let range = try await track.load(.timeRange)
@@ -1897,33 +2002,42 @@ final class EditorModel: ObservableObject {
         openEdit(url)
     }
 
-    func openEdit(_ url: URL) {
+    func openEdit(_ url: URL, then next: (() -> Void)? = nil) {
+        autosave()
         run {
-            let candidate = try JSONDecoder().decode(Edit.self, from: Data(contentsOf: url))
-            guard candidate.clips.allSatisfy({ $0.first >= 0 && $0.end > $0.first }),
-                  candidate.zooms.allSatisfy({ $0.first >= 0 && $0.end > $0.first &&
-                      !$0.box.isEmpty && $0.box.width.isFinite && $0.box.height.isFinite }) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            for file in Set(candidate.clips.map(\.file)) { _ = try await self.load(file) }
-            if candidate.count > 0 { _ = try await Render(edit: candidate) }
-            let files = Set(candidate.clips.map(\.file) + candidate.layers.map(\.file) + candidate.sounds.map(\.file))
-            let missing = files.filter { !FileManager.default.fileExists(atPath: $0.path) }
-            NSLog("demo it: opened %@ — %d clips, %d overlays, %d sounds, %d texts, %d frames, %d missing files",
-                  url.lastPathComponent, candidate.clips.count, candidate.layers.count, candidate.sounds.count,
-                  candidate.texts.count, candidate.count, missing.count)
-            var opened = candidate
-            if opened.name == nil { opened.name = url.deletingPathExtension().lastPathComponent }
-            self.checkpoint()
-            self.edit = opened
-            // An old .json edit is read but not written over: the next Save asks for a .demoit name.
-            self.fileURL = url.pathExtension.lowercased() == ProjectFile.ext ? url : nil
-            self.markClean(self.fileURL)
-            RecentProjects.add(url)
-            self.selection = nil
-            self.folded = []
-            self.fitSoon()
+            try await self.open(url)
+            next?()
         }
+    }
+
+    func open(_ url: URL) async throws {
+        let candidate = try JSONDecoder().decode(Edit.self, from: Data(contentsOf: url))
+        guard candidate.clips.allSatisfy({ $0.first >= 0 && $0.end > $0.first }),
+              candidate.zooms.allSatisfy({ $0.first >= 0 && $0.end > $0.first &&
+                  !$0.box.isEmpty && $0.box.width.isFinite && $0.box.height.isFinite }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        for file in Set(candidate.clips.map(\.file)) { _ = try await load(file) }
+        if candidate.count > 0 { _ = try await Render(edit: candidate) }
+        let files = Set(candidate.clips.map(\.file) + candidate.layers.map(\.file) + candidate.sounds.map(\.file))
+        let missing = files.filter { !FileManager.default.fileExists(atPath: $0.path) }
+        NSLog("demo it: opened %@ — %d clips, %d overlays, %d sounds, %d texts, %d frames, %d missing files",
+              url.lastPathComponent, candidate.clips.count, candidate.layers.count, candidate.sounds.count,
+              candidate.texts.count, candidate.count, missing.count)
+        var opened = candidate
+        if opened.name == nil { opened.name = url.deletingPathExtension().lastPathComponent }
+        checkpoint()
+        project = UUID()
+        edit = opened
+        // Changing the shape needs every overlay's size, and nothing else asks for them all.
+        for layer in opened.layers { _ = sourceSize(layer.file) }
+        // An old .json edit is read but not written over: the next Save asks for a .demoit name.
+        fileURL = url.pathExtension.lowercased() == ProjectFile.ext ? url : nil
+        markClean(fileURL)
+        RecentProjects.add(url)
+        selection = nil
+        folded = []
+        fitSoon()
     }
 
     /// Save writes to the open project file, or asks for a name the first time.
@@ -1941,7 +2055,7 @@ final class EditorModel: ObservableObject {
 
     private func write(to url: URL) {
         if edit.name == nil { edit.name = url.deletingPathExtension().lastPathComponent }
-        do { write(try encoded(), to: url) } catch { fail(error.localizedDescription) }
+        do { write(try Self.encoded(edit), to: url) } catch { fail(error.localizedDescription) }
     }
 
     func export() {
@@ -1960,7 +2074,7 @@ final class EditorModel: ObservableObject {
         player.pause()
         let snapshot = edit
         // A hidden Text track is left out of the export (the preview dims it).
-        let overlays = (hidden.contains(.text) ? [] : Render.overlays(for: edit.texts)) + Render.stepCaptions(edit)
+        let overlays = (hidden.contains(.text) ? [] : Render.overlays(for: edit.texts, canvas: edit.canvas)) + Render.stepCaptions(edit)
         let captionTimes = options.burnIn ? edit.captions.map { ($0, self.captionWords($0)) } : []
         let captionStyle = edit.captionStyle
         if options.srt || options.vtt {
@@ -1972,7 +2086,7 @@ final class EditorModel: ObservableObject {
         let muted = hidden.contains(.audio)
         let silences = micMutes
         run {
-            let captions = captionTimes.isEmpty ? [] : await Render.captionStills(captionTimes, style: captionStyle)
+            let captions = captionTimes.isEmpty ? [] : await Render.captionStills(captionTimes, style: captionStyle, canvas: snapshot.canvas)
             let render = try await Render(edit: snapshot, muted: muted, silences: silences)
             try await render.export(to: url, overlays: overlays, captions: captions, inputs: marks)
             self.exported = url
@@ -2009,6 +2123,8 @@ struct TimelineMap {
         let width: CGFloat
     }
 
+    /// How near an edge has to be to snap: 8 pt, in frames.
+    var snapReach: Int { max(1, Int((8 / max(0.01, pixelsPerFrame)).rounded(.up))) }
     let spans: [Span]
     let pixelsPerFrame: CGFloat
     let width: CGFloat

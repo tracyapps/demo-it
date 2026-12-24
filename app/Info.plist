@@ -48,6 +48,9 @@
 			</dict>
 		</dict>
 	</array>
+	<!-- Updates. The key is the owner's Sparkle key, shared with EXP [design]. -->
+	<key>SUFeedURL</key><string>https://demoit.app/appcast.xml</string>
+	<key>SUPublicEDKey</key><string>TqxmbbR6S9Tvedexzp/pXLv3VpgrxXkVjYsrYOp0wNI=</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>demo it turns your recorded voice into a transcript and captions, on this Mac.</string>
 	<key>NSScreenCaptureUsageDescription</key><string>demo it records the part of the screen you choose.</string>
 </dict>

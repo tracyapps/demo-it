@@ -15,6 +15,10 @@ settings:
     DEVELOPMENT_TEAM: 65LD7TZAL3
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "Apple Development"
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.11.1
 targets:
   demo it:
     type: application
@@ -23,6 +27,7 @@ targets:
       - path: DemoIt.swift
       - path: Brand.swift
       - path: Capture.swift
+      - path: ScreenRecorder.swift
       - path: CaptureBar.swift
       - path: Setup.swift
       - path: Editor.swift
@@ -44,6 +49,22 @@ targets:
       - path: Steps.swift
       - path: StepsView.swift
       - path: TutorialPage.swift
+      - path: Updater.swift
+      - path: Feedback.swift
+      - path: VideoShape.swift
+      - path: ProjectCopy.swift
+      - path: OverlayPicking.swift
+      # Made by app/ffmpeg/build.sh and not in Git. Run that once before the first build.
+      - path: ffmpeg/bin/ffmpeg
+        optional: true
+        attributes: [CodeSignOnCopy]
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Helpers
+      - path: Licenses
+        type: folder
+        buildPhase: resources
       - path: Assets.xcassets
       - path: Fonts/DaysOne-Regular.ttf
         buildPhase: resources
@@ -57,6 +78,8 @@ targets:
         buildPhase: none
       - path: project.yml
         buildPhase: none
+    dependencies:
+      - package: Sparkle
     settings:
       base:
         PRODUCT_NAME: demo it

@@ -10,6 +10,7 @@ struct WelcomeView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var recordings: [URL] = []
     @State private var edits: [URL] = []
+    @State private var shapes: [URL: CGSize] = [:]
     @State private var showSetup = false
 
     var body: some View {
@@ -32,16 +33,19 @@ struct WelcomeView: View {
                     Text("Recent").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                     if !model.edit.clips.isEmpty {
                         recent(title: "Continue “\(model.title)”", detail: "\(model.edit.clips.count) clips, open now",
-                               symbol: "arrow.uturn.forward") { show() }
+                               symbol: "arrow.uturn.forward", shape: model.edit.canvas.size, copy: { show(); model.startCopy() }) { show() }
                     }
                     ForEach(edits, id: \.self) { url in
                         recent(title: url.deletingPathExtension().lastPathComponent, detail: "Saved edit",
-                               symbol: "doc") { model.newProject(); model.openEdit(url); show() }
+                               symbol: "doc", shape: shapes[url],
+                               copy: { model.newProject(); model.openEdit(url) { model.startCopy() }; show() }) {
+                            model.newProject(); model.openEdit(url); show()
+                        }
                     }
                     ForEach(recordings, id: \.self) { folder in
                         let count = RecentProjects.movies(in: folder).count
                         recent(title: folder.lastPathComponent, detail: count == 1 ? "1 clip" : "\(count) clips",
-                               symbol: "film") { open(RecentProjects.movies(in: folder)) }
+                               symbol: "film", shape: shapes[folder]) { open(RecentProjects.movies(in: folder)) }
                     }
                 }
             }
@@ -57,6 +61,17 @@ struct WelcomeView: View {
         .background(Brand.panel)
         .sheet(isPresented: $showSetup) { SetupView { showSetup = false } }
         .onReceive(NotificationCenter.default.publisher(for: .demoItShowSetup)) { _ in showSetup = true }
+        // After the list is up, one at a time as they're read. A row whose file can't be read has no tag.
+        .task(id: edits + recordings) {
+            await withTaskGroup(of: (URL, CGSize?).self) { group in
+                for url in edits { group.addTask { (url, await ShapeReader.project(url)) } }
+                for folder in recordings {
+                    guard let first = RecentProjects.movies(in: folder).first else { continue }
+                    group.addTask { (folder, await ShapeReader.movie(first)?.size) }
+                }
+                for await (url, size) in group { if let size { shapes[url] = size } }
+            }
+        }
         .onAppear {
             // The first time, before anything is recorded, go through what macOS needs to allow.
             if !Permissions.setupDone { showSetup = true }
@@ -85,19 +100,23 @@ struct WelcomeView: View {
         .accessibilityHint(detail)
     }
 
-    private func recent(title: String, detail: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func recent(title: String, detail: String, symbol: String, shape: CGSize? = nil, copy: (() -> Void)? = nil,
+                        action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary).accessibilityHidden(true)
                 Text(title).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                // A column of its own, so the tags line up and nothing moves when they appear.
+                Group { if let shape { ShapeTag(shape) } }.frame(width: 112, alignment: .leading)
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
             .contentShape(.rect(cornerRadius: 8))
         }
         .buttonStyle(WelcomeRowStyle())
-        .accessibilityLabel("\(title), \(detail)")
+        .contextMenu { if let copy { Button("New Project from This One…", action: copy) } }
+        .accessibilityLabel("\(title), \(detail)" + (shape.map { ", " + ShapeName($0).spoken } ?? ""))
     }
 
     private func show() {
@@ -110,6 +129,8 @@ struct WelcomeView: View {
         panel.allowedContentTypes = [.movie] + ProjectFile.openable
         panel.allowsMultipleSelection = true
         panel.message = "Choose movies to edit, or a demo it project."
+        let details = ImportDetails(project: nil)
+        details.attach(to: panel)
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         if let edit = panel.urls.first(where: ProjectFile.isProject) {
             model.newProject()

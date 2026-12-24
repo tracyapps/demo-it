@@ -132,11 +132,11 @@ extension Render {
 
     /// The instructions of the steps that show them, as stills for the export.
     static func stepCaptions(_ edit: Edit) -> [Overlay] {
-        let style = stepCaptionStyle(edit)
+        let style = stepCaptionStyle(edit), size = edit.canvas.size
         return edit.chapters.compactMap { step in
             guard step.showCaption, !blank(step.instruction), let (first, end) = edit.stepRange(step.id) else { return nil }
-            let renderer = ImageRenderer(content: CaptionOverlay(look: stepCaptionLook(step, style: style), style: style, size: renderSize)
-                .frame(width: renderSize.width, height: renderSize.height))
+            let renderer = ImageRenderer(content: CaptionOverlay(look: stepCaptionLook(step, style: style), style: style, canvas: edit.canvas, size: size)
+                .frame(width: size.width, height: size.height))
             renderer.scale = 1
             renderer.isOpaque = false
             return renderer.cgImage.map { Overlay(png: LayerArt.png($0), first: first, end: end) }
@@ -151,7 +151,7 @@ struct StepCaptionView: View {
     var body: some View {
         if let step = model.edit.stepsInTime.last(where: { $0.start <= model.frame }), step.showCaption, !blank(step.instruction) {
             let style = Render.stepCaptionStyle(model.edit)
-            CaptionOverlay(look: Render.stepCaptionLook(step, style: style), style: style, size: size)
+            CaptionOverlay(look: Render.stepCaptionLook(step, style: style), style: style, canvas: model.edit.canvas, size: size)
                 .allowsHitTesting(false)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Step caption")
@@ -188,7 +188,7 @@ final class EditFrames {
     /// The picture a reader sees: clicks, shortcuts and text included, captions left out.
     func image(at frame: Int) async throws -> CGImage {
         let base = try await plain(at: frame)
-        let size = renderSize
+        let size = edit.canvas.size
         guard let context = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return base }
@@ -203,10 +203,10 @@ final class EditFrames {
                 let progress = CGFloat(frame - mark.first) / CGFloat(max(1, mark.end - mark.first))
                 if let image = InputArt.click(mark.style, progress: progress) { draw(image, centre: mark.point) }
             } else if let keys = mark.keys, let image = InputArt.keys(keys, style: mark.style) {
-                draw(image, centre: InputArt.keyCentre(mark.style, row: mark.row))
+                draw(image, centre: InputArt.keyCentre(mark.style, row: mark.row, canvas: edit.canvas))
             }
         }
-        for overlay in Render.overlays(for: texts.filter { $0.first <= frame && frame < $0.end }) {
+        for overlay in Render.overlays(for: texts.filter { $0.first <= frame && frame < $0.end }, canvas: edit.canvas) {
             if let source = CGImageSourceCreateWithData(overlay.png as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
                 context.draw(image, in: CGRect(origin: .zero, size: size))
             }
@@ -214,7 +214,7 @@ final class EditFrames {
         return context.makeImage() ?? base
     }
 
-    static func jpeg(_ image: CGImage, width: Int = Int(renderSize.width), quality: Double = 0.86) -> Data? {
+    static func jpeg(_ image: CGImage, width: Int = 1920, quality: Double = 0.86) -> Data? {
         var image = image
         if width < image.width {
             let height = image.height * width / image.width
@@ -276,7 +276,8 @@ final class StepStills: ObservableObject {
                 for (id, frame) in wanted {
                     let image = try await frames.image(at: frame)
                     guard !Task.isCancelled else { return }
-                    guard let jpeg = EditFrames.jpeg(image, width: 540) else { continue }
+                    // Enough for the page preview, where a wide video fills the column and a vertical one doesn't.
+                    guard let jpeg = EditFrames.jpeg(image, width: edit.canvas.isSocial ? 540 : 1376) else { continue }
                     self.revision += 1
                     self.stills[id] = Still(image: image, revision: self.revision, jpeg: jpeg)
                     self.keys[id] = "\(base)@\(frame)"
@@ -545,7 +546,7 @@ extension EditorModel {
                 var label: String?
                 if let x = event.event.x, let y = event.event.y, let size = sourceSize(event.file), let frames {
                     let zoom = snapshot.zooms.last { $0.first <= event.frame && event.frame < $0.end }
-                    let point = Render.outputPoint(source: size, x: x, y: y, zoom: zoom)
+                    let point = Render.outputPoint(source: size, x: x, y: y, zoom: zoom, canvas: snapshot.canvas)
                     // A few frames early, before the click changes the screen. The pointer often covers part of the
                     // name by then, so where the same label was there half a second before, that reading wins.
                     func read(_ back: Int) async -> StepDraft.Label? {

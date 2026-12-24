@@ -429,16 +429,17 @@ struct CaptionBlock: View {
 struct CaptionOverlay: View {
     let look: CaptionLook
     let style: CaptionStyle
+    let canvas: VideoShape
     let size: CGSize
 
     var body: some View {
-        let region = style.region
+        let region = style.region(in: canvas)
         let alignment: Alignment = switch style.position {
         case .bottom: .bottom
         case .middle: .center
         case .top: .top
         }
-        CaptionBlock(look: look, style: style, scale: size.width / renderSize.width)
+        CaptionBlock(look: look, style: style, scale: size.width / canvas.size.width * canvas.unit)
             .frame(width: region.width * size.width, height: region.height * size.height, alignment: alignment)
             .position(x: region.midX * size.width, y: region.midY * size.height)
             .frame(width: size.width, height: size.height)
@@ -449,13 +450,14 @@ extension Render {
     /// The captions as transparent full-frame stills, one for each look they take on, held for its frames.
     /// Drawn with the view the preview uses; it yields between stills so the editor stays responsive.
     @MainActor
-    static func captionStills(_ captions: [(CaptionItem, [CaptionWord])], style: CaptionStyle) async -> [Overlay] {
+    static func captionStills(_ captions: [(CaptionItem, [CaptionWord])], style: CaptionStyle, canvas: VideoShape) async -> [Overlay] {
+        let size = canvas.size
         var out: [Overlay] = []
         var drawn: [CaptionLook: Data] = [:]
         func png(_ look: CaptionLook) -> Data? {
             if let data = drawn[look] { return data }
-            let renderer = ImageRenderer(content: CaptionOverlay(look: look, style: style, size: renderSize)
-                .frame(width: renderSize.width, height: renderSize.height))
+            let renderer = ImageRenderer(content: CaptionOverlay(look: look, style: style, canvas: canvas, size: size)
+                .frame(width: size.width, height: size.height))
             renderer.scale = 1
             renderer.isOpaque = false
             guard let image = renderer.cgImage else { return nil }

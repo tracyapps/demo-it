@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- demo it's update list. The app reads it to find new versions. scripts/release.sh writes it, so don't edit it by hand.
+     Empty means there's no update yet. -->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>demo it</title>
+  </channel>
+</rss>

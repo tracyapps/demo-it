@@ -31,15 +31,21 @@ struct EditorView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onAppear { focused = true; model.add(PendingClips.shared.take()) }
+        .onAppear { focused = true; addPending() }
         .onReceive(NotificationCenter.default.publisher(for: .demoItClipsReady)) { _ in
-            model.add(PendingClips.shared.take())
+            addPending()
         }
         .onChange(of: model.refocus) { focused = true }
         .onKeyPress(phases: .down) { press in handle(press) }
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.layout)
         .disabled(model.busy)
         .sheet(isPresented: $model.exportingPage) { PageExportSheet(model: model) }
+        .sheet(isPresented: $model.copyingProject) { ProjectCopySheet(model: model) }
+    }
+
+    private func addPending() {
+        let pending = PendingClips.shared.take()
+        model.add(pending.files, note: pending.note)
     }
 
     private var defaults: EditorModel.PanelPrefs { .defaults(model.layout) }
@@ -83,14 +89,14 @@ struct EditorView: View {
         }
     }
 
-    /// Every panel on the left, and a tall preview on the right for vertical video.
-    /// The preview column is only as wide as a 9:16 picture at the full height (or narrower when the divider
+    /// Every panel on the left, and the preview at the window's full height on the right. Made for vertical video.
+    /// The preview column is only as wide as the picture at the full height (or narrower when the divider
     /// is dragged in), and the left column takes everything else, so there's never an empty gap between them.
     private var vertical: some View {
         GeometryReader { geometry in
             let size = geometry.size
             let ready = size.width.isFinite && size.width > 0 && size.height.isFinite && size.height > 0
-            let tall = max(240, (size.height - 64) * 9 / 16)
+            let tall = max(240, (size.height - 64) * model.edit.canvas.aspect)
             // The left column keeps room for the inspector (and the transcript, when shown).
             let leftMin: CGFloat = model.shows(.transcript) ? 600 : 480
             let room = max(200, size.width - leftMin - 1)
@@ -141,6 +147,8 @@ struct EditorView: View {
         let shift = mods.contains(.shift)
         if model.viewMode == .steps, let result = handleSteps(press, mods) { return result }
         if press.key == .space && mods.isEmpty { model.togglePlay(); return .handled }
+        // This runs before the preview's own key handling, so it leaves the arrows to it when they move something there.
+        if [.leftArrow, .rightArrow].contains(press.key), mods.isEmpty || mods == .shift, model.previewTakesArrows { return .ignored }
         if press.key == .leftArrow && (mods.isEmpty || mods == .shift) { model.step(shift ? -10 : -1); return .handled }
         if press.key == .rightArrow && (mods.isEmpty || mods == .shift) { model.step(shift ? 10 : 1); return .handled }
         if (press.key == .delete || press.key == .deleteForward) && mods.isEmpty { model.deleteSelection(); return .handled }
@@ -148,7 +156,7 @@ struct EditorView: View {
             model.moveLayerRow(id, by: press.key == .upArrow ? 1 : -1)
             return .handled
         }
-        if model.croppingLayer != nil && (press.key == .escape || press.key == .return) { model.croppingLayer = nil; return .handled }
+        if model.croppingLayer != nil && (press.key == .escape || press.key == .return) { model.endCrop(cancel: press.key == .escape); return .handled }
         if press.key == .escape { model.selection = nil; model.tool = .select; return .handled }
         guard mods.isEmpty || mods == .shift, let command = KeyMap.shared.command(for: press.characters) else { return .ignored }
         if shift && !command.takesShift { return .ignored }
@@ -189,7 +197,6 @@ struct EditorView: View {
     }
 }
 
-/// A draggable divider between panels. Drag it, or use VoiceOver's adjust actions, to resize the panel beside it.
 /// Messages in the header, beside the title: hints fade after a few seconds, errors stay until dismissed.
 struct StatusNote: View {
     @ObservedObject var model: EditorModel
@@ -424,21 +431,34 @@ struct PreviewColumn: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var panStart: CGSize?
 
+    /// Cropping an overlay in the top half puts the notes at the bottom, off its handles.
+    private var notesAtBottom: Bool {
+        guard let id = model.croppingLayer, let layer = model.edit.layers.first(where: { $0.id == id }) else { return false }
+        return layer.box.midY < 0.5
+    }
+
     /// Points for one output pixel on this display, so 100% shows the export at its actual size.
-    private var actualWidth: CGFloat { renderSize.width / (NSScreen.main?.backingScaleFactor ?? 2) }
+    private var actualWidth: CGFloat { model.canvas.width / (NSScreen.main?.backingScaleFactor ?? 2) }
 
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
                 let area = geometry.size
-                let fitWidth = max(1, min(area.width, area.height * 9 / 16))
+                let fitWidth = max(1, min(area.width, area.height * model.edit.canvas.aspect))
                 let fitScale = fitWidth / actualWidth
                 let width = model.previewZoom.map { actualWidth * $0 } ?? fitWidth
-                let size = CGSize(width: width, height: width * 16 / 9)
+                let size = CGSize(width: width, height: width / model.edit.canvas.aspect)
                 let zoomed = size.width > area.width + 0.5 || size.height > area.height + 0.5
                 let pan = clampedPan(model.previewPan, size: size, area: area)
+                let drag = { (move: CGSize?) in
+                    guard let move else { panStart = nil; return }
+                    guard zoomed, model.tool != .framing else { return }
+                    if panStart == nil { panStart = pan }
+                    let start = panStart ?? .zero
+                    model.previewPan = clampedPan(CGSize(width: start.width + move.width, height: start.height + move.height), size: size, area: area)
+                }
                 ZStack {
-                    PreviewSurface(model: model, size: size)
+                    PreviewSurface(model: model, size: size, zoomed: zoomed, pan: drag)
                         .frame(width: size.width, height: size.height)
                         .clipShape(.rect(cornerRadius: zoomed ? 0 : 14))
                         .overlay(RoundedRectangle(cornerRadius: zoomed ? 0 : 14)
@@ -450,13 +470,11 @@ struct PreviewColumn: View {
                 // Zoomed in, the picture stops at its area; fitted, its shadow may use the margin.
                 .clipShape(Rectangle().inset(by: zoomed ? 0 : -14))
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 2).onChanged { drag in
-                    guard zoomed, model.tool != .framing else { return }
-                    if panStart == nil { panStart = pan }
-                    let start = panStart ?? .zero
-                    model.previewPan = clampedPan(CGSize(width: start.width + drag.translation.width,
-                                                         height: start.height + drag.translation.height), size: size, area: area)
-                }.onEnded { _ in panStart = nil }, including: model.tool == .framing ? .subviews : .all)
+                .gesture(DragGesture(minimumDistance: 2).onChanged { drag($0.translation) }.onEnded { _ in drag(nil) },
+                         including: model.tool == .framing ? .subviews : .all)
+                .overlay(alignment: notesAtBottom ? .bottom : .top) {
+                    PreviewNotes(model: model).frame(maxWidth: max(120, area.width - 16)).padding(8)
+                }
                 .background(ZoomCatcher(onMagnify: { factor, _ in
                     let current = model.previewZoom ?? fitScale
                     let next = min(6, max(0.1, current * (1 + factor)))
@@ -533,9 +551,96 @@ struct ZoomCatcher: NSViewRepresentable {
     }
 }
 
+/// What the preview has to say, over its top edge: why a click did nothing, that an overlay is being cropped, or
+/// that the selected overlay isn't in the picture.
+struct PreviewNotes: View {
+    @ObservedObject var model: EditorModel
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let id = model.croppingLayer { crop(id) }
+            // The same note the timeline shows, when a locked or collapsed track's item is clicked here.
+            if let note = model.lockNote {
+                bar {
+                    HStack(spacing: 10) {
+                        Image(systemName: "lock.fill").accessibilityHidden(true)
+                        Text(note.text).font(.system(size: 12, weight: .medium))
+                        Button(model.locked.contains(note.track) ? "Unlock" : "Expand") { model.clearInactive(note.track) }
+                            .controlSize(.small)
+                    }
+                }
+            }
+            // Not while playing, when overlays come and go.
+            if model.rate == 0, let i = model.selectedLayer, !model.isOnScreen(model.edit.layers[i]) { away(model.edit.layers[i].id) }
+        }
+    }
+
+    private func away(_ id: UUID) -> some View {
+        let text = Text("\(model.overlayName(id)) isn’t on screen here").font(.system(size: 12, weight: .medium))
+            .fixedSize(horizontal: false, vertical: true)
+        let go = Button("Go to It") { model.goToOverlay(id) }
+            .controlSize(.small)
+            .accessibilityLabel("Go to \(model.overlayName(id))")
+            .help("Moves the playhead to where \(model.overlayName(id)) shows")
+        return bar {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { Image(systemName: "eye.slash").accessibilityHidden(true); text.fixedSize(); go }
+                VStack(spacing: 6) { text.multilineTextAlignment(.center); go }
+            }
+        }
+    }
+
+    private func crop(_ id: UUID) -> some View {
+        let title = HStack(spacing: 6) {
+            Image(systemName: "crop").accessibilityHidden(true)
+            Text("Cropping \(model.overlayName(id))").font(.system(size: 13, weight: .semibold)).fixedSize()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        let buttons = HStack(spacing: 8) {
+            Button("Cancel") { model.endCrop(cancel: true) }.help("Puts back the crop from before, Escape")
+            Button("Done") { model.endCrop() }.buttonStyle(.borderedProminent).help("Keeps this crop, Return")
+        }
+        let hint = Text(hint(id)).font(.system(size: 11)).foregroundStyle(.secondary)
+            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        return bar {
+            VStack(spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { title; buttons }
+                    VStack(spacing: 6) { title; buttons }
+                }
+                hint
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// In Fill there's nothing to move until the picture is bigger than its box.
+    private func hint(_ id: UUID) -> String {
+        guard let layer = model.edit.layers.first(where: { $0.id == id }) else { return "" }
+        var far = layer.crop
+        far.x = 100_000; far.y = 100_000
+        let most = model.limited(far, for: layer)
+        return most.x < 1 && most.y < 1 ? "Drag a round handle outward to make the video bigger, then drag it to choose what shows."
+                                        : "Drag the video to choose what shows. Drag a round handle to scale it."
+    }
+
+    private func bar(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.regularMaterial, in: .rect(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(contrast == .increased ? 0.7 : 0.15)))
+    }
+}
+
 struct PreviewSurface: View {
     @ObservedObject var model: EditorModel
     let size: CGSize
+    /// Bigger than its area, so a drag on nothing moves the view.
+    var zoomed = false
+    /// Moves a zoomed-in preview by this much since the drag began. Nil when it ends.
+    var pan: (CGSize?) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragBox: CGRect?
     @State private var textSizes: [UUID: CGSize] = [:]
@@ -549,6 +654,19 @@ struct PreviewSurface: View {
     /// so the video isn't rebuilt on every step of the drag.
     @State private var layerDraft: LayerDraft?
     @State private var layerStart: LayerDraft?
+    /// The overlay a click would pick, under the pointer.
+    @State private var hovered: UUID?
+    @State private var pointer: CGPoint?
+    @State private var overHandle = false
+    @State private var press: Press?
+    /// Where the picture is in the window. Presses are followed there, since the picture itself moves when it's panned.
+    @State private var origin = CGPoint.zero
+    private struct Press {
+        var target: UUID?
+        var began = false
+        var blocked = false
+    }
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var snapX: CGFloat?
     @State private var snapY: CGFloat?
     @FocusState private var focused: Bool
@@ -560,10 +678,12 @@ struct PreviewSurface: View {
         ZStack(alignment: .topLeading) {
             Color.black
             PlayerSurface(player: model.player)
-            if model.guide { SafeAreaGuide(size: size) }
+            if model.guide { SafeAreaGuide(canvas: model.edit.canvas, size: size) }
             framingBox
             InputMarksView(model: model, size: size)
-            layerBox
+            pickSurface
+            layerBoxes
+            layerElements
             if model.tool == .text && !model.locked.contains(.text) {
                 // Text tool: click the picture to put new text there, starting at the playhead.
                 Rectangle().fill(.black.opacity(0.001)).contentShape(Rectangle())
@@ -577,7 +697,7 @@ struct PreviewSurface: View {
             }
             ForEach(visibleTexts) { item in textView(item) }
             if let (caption, look) = model.captionLook(at: model.frame, motion: !reduceMotion) {
-                CaptionOverlay(look: look, style: model.edit.captionStyle, size: size)
+                CaptionOverlay(look: look, style: model.edit.captionStyle, canvas: model.edit.canvas, size: size)
                     .opacity(model.hidden.contains(.caption) ? 0.3 : 1)
                     .allowsHitTesting(false)
                     .accessibilityElement(children: .ignore)
@@ -612,23 +732,35 @@ struct PreviewSurface: View {
                 FramingBoxShape(box: fitted, size: size,
                                 label: String(format: "%.1f×", min(Zoom.maxScale, 1 / max(box.width, box.height))))
             }
-            Button { model.guide.toggle() } label: {
-                Image(systemName: model.guide ? "rectangle.dashed.badge.record" : "rectangle.dashed")
-                    .font(.system(size: 12)).foregroundStyle(.white)
-                    .frame(width: 26, height: 26)
-                    .background(.black.opacity(0.45), in: .circle)
+            if model.croppingLayer == nil {   // Crop mode's own buttons can be down there.
+                Button { model.guide.toggle() } label: {
+                    Image(systemName: model.guide ? "rectangle.dashed.badge.record" : "rectangle.dashed")
+                        .font(.system(size: 12)).foregroundStyle(.white)
+                        .frame(width: 26, height: 26)
+                        .background(.black.opacity(0.45), in: .circle)
+                }
+                .buttonStyle(.plain)
+                .padding(8)
+                .padding(.trailing, cornerHandleInUse ? Self.grab : 0)
+                .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
+                .accessibilityLabel(model.guide ? "Hide safe-area guide" : "Show safe-area guide")
+                .help(model.edit.canvas.isSocial ? "Safe-area guide: where social apps' buttons and captions cover the video. Preview only."
+                      : "Safe-area guide: an even margin to keep text inside. Preview only.")
             }
-            .buttonStyle(.plain)
-            .padding(8)
-            .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
-            .accessibilityLabel(model.guide ? "Hide safe-area guide" : "Show safe-area guide")
-            .help("Safe-area guide: where social apps' buttons and captions cover the video. Preview only.")
         }
         .coordinateSpace(.named("previewFrame"))
         .contentShape(Rectangle())
         .onContinuousHover { phase in
-            if case .active(let p) = phase { model.pointerPoint = CGPoint(x: p.x / size.width, y: p.y / size.height) }
+            if case .active(let p) = phase {
+                model.pointerPoint = CGPoint(x: p.x / size.width, y: p.y / size.height)
+                pointer = p
+            } else { pointer = nil }
+            updateHover()
         }
+        .onChange(of: model.frame) { updateHover() }
+        .onChange(of: model.focusPreview) { takeKeys() }
+        .onChange(of: focused) { model.arrowsMove = focused }
+        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
         .contextMenu { previewMenu }
         .focusable()
         .focused($focused)
@@ -636,34 +768,20 @@ struct PreviewSurface: View {
             nudgeText(press)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Preview, 9 by 16 output")
-        .overlay(alignment: .top) {
-            // The same note the timeline shows, when a locked or collapsed track's item is clicked here.
-            if let note = model.lockNote {
-                HStack(spacing: 10) {
-                    Image(systemName: "lock.fill").accessibilityHidden(true)
-                    Text(note.text).font(.system(size: 12, weight: .medium))
-                    Button(model.locked.contains(note.track) ? "Unlock" : "Expand") { model.clearInactive(note.track) }
-                        .controlSize(.small)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(.regularMaterial, in: Capsule())
-                .padding(.top, 8)
-            }
-        }
+        .accessibilityLabel("Preview, \(model.edit.canvas.spoken) output")
     }
 
     // MARK: Text
 
     private func placedText(_ item: TextItem, selected: Bool) -> some View {
         let movable = model.tool != .framing && !model.inactive(.text)
-        return TextLabel(item: item, scale: size.width / renderSize.width, measured: { natural[item.id] = $0 })
+        return TextLabel(item: item, canvas: model.edit.canvas, scale: size.width / model.canvas.width, measured: { natural[item.id] = $0 })
             .onGeometryChange(for: CGSize.self) { $0.size } action: { textSizes[item.id] = $0 }
             .opacity(model.hidden.contains(.text) ? 0.3 : 1)
             .contentShape(Rectangle())
             .onTapGesture {
                 guard !model.inactive(.text) else { model.noteInactive(.text); return }
-                model.select(.text(item.id)); focused = true
+                model.select(.text(item.id)); takeKeys()
             }
             // Measured in the frame's own fixed space: measuring in the text's space, which moves with the drag,
             // fed the movement back into itself and made the text jump.
@@ -679,7 +797,7 @@ struct PreviewSurface: View {
                 let raw = CGPoint(x: start.x + value.translation.width / size.width,
                                   y: start.y + value.translation.height / size.height)
                 let snapped = snap(raw, item: item.id, free: NSEvent.modifierFlags.contains(.command))
-                // Keep the whole text, as rotated, inside the 1080 × 1920 frame.
+                // Keep the whole text, as rotated, inside the frame.
                 let half = halfExtent(item)
                 withoutAnimation {
                     model.edit.texts[i].x = min(max(half.width, 1 - half.width), max(min(half.width, 0.5), snapped.x))
@@ -687,7 +805,7 @@ struct PreviewSurface: View {
                 }
             }.onEnded { _ in
                 textDragStart = nil; snapX = nil; snapY = nil
-                focused = true
+                takeKeys()
             })
             .pointerStyle(model.inactive(.text) ? LockedCursor.style : movable ? .grabIdle : nil)
             .overlay {
@@ -700,7 +818,7 @@ struct PreviewSurface: View {
 
     private func textView(_ item: TextItem) -> some View {
         let selected = model.selection == .text(item.id)
-        let value = "\(Int(item.x * renderSize.width)) across, \(Int(item.y * renderSize.height)) down"
+        let value = "\(Int(item.x * model.canvas.width)) across, \(Int(item.y * model.canvas.height)) down"
             + (item.rotation == 0 ? "" : ", rotated \(Int(item.rotation)) degrees")
             + (overflows(item) ? ", some text is cut off" : "")
         return placedText(item, selected: selected)
@@ -732,119 +850,355 @@ struct PreviewSurface: View {
         var crop: ContentCrop
     }
 
-    @ViewBuilder private var layerBox: some View {
-        if let i = model.selectedLayer, model.tool != .framing {
-            let layer = model.edit.layers[i]
-            let draft = layerDraft ?? LayerDraft(box: layer.box, rotation: layer.rotation, crop: layer.crop)
-            let rect = CGRect(x: draft.box.minX * size.width, y: draft.box.minY * size.height,
-                              width: draft.box.width * size.width, height: draft.box.height * size.height)
-            let cropping = model.croppingLayer == layer.id
-            ZStack {
-                if cropping { cropOutline(layer, draft: draft, rect: rect) }
-                layerFrame(layer, draft: draft, rect: rect, cropping: cropping)
-            }
-            .frame(width: max(1, rect.width), height: max(1, rect.height))
-            .rotationEffect(.degrees(draft.rotation))
-            .position(x: rect.midX, y: rect.midY)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(cropping ? "Overlay clip crop" : "Overlay clip box, \(layer.isFullFrame ? "full frame" : "inset")")
-            .accessibilityValue(layerValue(layer, draft: draft))
-            .accessibilityAction(named: "Move left 10 pixels") { nudgeLayer(i, dx: -10, dy: 0) }
-            .accessibilityAction(named: "Move right 10 pixels") { nudgeLayer(i, dx: 10, dy: 0) }
-            .accessibilityAction(named: "Move up 10 pixels") { nudgeLayer(i, dx: 0, dy: -10) }
-            .accessibilityAction(named: "Move down 10 pixels") { nudgeLayer(i, dx: 0, dy: 10) }
-            .accessibilityAction(named: "Rotate 15 degrees clockwise") { model.change { $0.layers[i].rotation = Self.normalized($0.layers[i].rotation + 15) } }
-            .accessibilityAction(named: "Rotate 15 degrees counterclockwise") { model.change { $0.layers[i].rotation = Self.normalized($0.layers[i].rotation - 15) } }
-            .accessibilityAction(named: cropping ? "Finish cropping" : "Crop") { model.toggleCrop(layer.id) }
-            .accessibilityAction(named: layer.isFullFrame ? "Make inset" : "Make full frame") { model.setLayerFrame(i, inset: layer.isFullFrame) }
-            .help(cropping ? "Drag to choose what shows in the box; drag a corner of the outline to scale. Return when done."
-                           : "Drag to move; it snaps to the edges and centre (hold ⌘ to place freely). Drag a corner to resize (⇧ changes the shape, ⌥ from the centre). Just outside a corner (just inside, at the edge of the picture), drag to rotate. Double-click to crop.")
+    /// Select tool: a click picks the topmost overlay under it, a drag moves it, and a click on nothing clears the
+    /// selection. Texts and handles are above this, so they go first.
+    @ViewBuilder private var pickSurface: some View {
+        if model.tool == .select {
+            Rectangle().fill(.black.opacity(0.001)).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { pressed($0) }
+                    .onEnded { released($0) })
+                .pointerStyle(pickPointer)
+                .accessibilityHidden(true)
         }
     }
 
+    private var pickPointer: PointerStyle? {
+        if model.croppingLayer != nil { return .grabIdle }
+        if hovered != nil { return model.inactive(.video) ? LockedCursor.style : .grabIdle }
+        if let pointer, !model.inactive(.video), inSelectedBox(pointer) { return .grabIdle }
+        return zoomed ? .grabIdle : nil
+    }
+
+    /// The overlay a click at this point of the preview picks. Near a cut-out counts as on it.
+    private func pick(_ p: CGPoint) -> UUID? {
+        let k = model.canvas.width / size.width
+        return model.overlay(at: CGPoint(x: p.x * k, y: p.y * k), slack: 10 * k)
+    }
+
+    private func updateHover() {
+        var next: UUID?
+        if let p = pointer, model.tool == .select, model.croppingLayer == nil, !overHandle, press == nil, !isOnText(p) { next = pick(p) }
+        if next != hovered { hovered = next }
+    }
+
+    private func isOnText(_ p: CGPoint) -> Bool {
+        visibleTexts.contains { item in
+            guard let s = textSizes[item.id] else { return false }
+            return Self.contains(p, in: CGRect(x: item.x * size.width - s.width / 2, y: item.y * size.height - s.height / 2,
+                                               width: s.width, height: s.height), rotation: item.rotation)
+        }
+    }
+
+    private func inSelectedBox(_ p: CGPoint) -> Bool {
+        guard let i = model.selectedLayer, model.isOnScreen(model.edit.layers[i]) else { return false }
+        return Self.contains(p, in: rect(model.edit.layers[i].box), rotation: model.edit.layers[i].rotation)
+    }
+
+    static func contains(_ p: CGPoint, in rect: CGRect, rotation: Double) -> Bool {
+        let a = rotation * .pi / 180, dx = p.x - rect.midX, dy = p.y - rect.midY
+        return abs(dx * cos(a) + dy * sin(a)) <= rect.width / 2 && abs(-dx * sin(a) + dy * cos(a)) <= rect.height / 2
+    }
+
+    /// The arrow keys move what's selected here, until something is picked or scrubbed in the timeline.
+    private func takeKeys() {
+        focused = true
+        model.arrowsMove = true
+    }
+
+    private func pressed(_ value: DragGesture.Value) {
+        if press == nil {
+            let p = CGPoint(x: value.startLocation.x - origin.x, y: value.startLocation.y - origin.y)
+            if let id = model.croppingLayer {
+                press = Press(target: id)
+            } else if let id = pick(p) {
+                press = Press(target: id)
+            } else if inSelectedBox(p), let i = model.selectedLayer {
+                // The empty part of the selected overlay's box still moves it, but a click there is a click on nothing.
+                press = Press(target: model.edit.layers[i].id)
+            } else {
+                press = Press()
+            }
+        }
+        guard var now = press, !now.blocked else { return }
+        guard now.began || hypot(value.translation.width, value.translation.height) >= 3 else { return }
+        if !now.began {
+            now.began = true
+            if let id = now.target {
+                if model.inactive(.video) {
+                    now.blocked = true
+                    model.noteInactive(.video)
+                } else if model.selection != .layer(id) {
+                    // One motion: the press picks it and the drag moves it. (⌘ here places freely, so it doesn't add to the selection.)
+                    model.setSelection(.layer(id), extra: model.isSelected(.layer(id)) ? model.selectedSet : model.groupMates(of: .layer(id)))
+                }
+            }
+            press = now
+            hovered = nil
+            guard !now.blocked else { return }
+        }
+        guard let id = now.target else { pan(value.translation); return }
+        guard let layer = model.edit.layers.first(where: { $0.id == id }) else { return }
+        model.croppingLayer == id ? panCrop(layer, by: value.translation) : moveLayer(layer, by: value.translation)
+    }
+
+    private func released(_ value: DragGesture.Value) {
+        let was = press
+        press = nil
+        defer { updateHover() }
+        guard let was, !was.blocked else { return }
+        if was.began {
+            if let id = was.target { commitLayer(id) } else { pan(nil) }
+            return
+        }
+        guard model.croppingLayer == nil else { return }
+        click(CGPoint(x: value.startLocation.x - origin.x, y: value.startLocation.y - origin.y))
+    }
+
+    private func click(_ p: CGPoint) {
+        defer { takeKeys() }
+        guard let id = pick(p) else {
+            // ⇧ and ⌘ add to a selection, so a near miss with them keeps it.
+            let adding = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
+            if !adding, model.selection != nil {
+                model.selection = nil
+                AccessibilityNotification.Announcement("Nothing selected").post()
+            }
+            return
+        }
+        guard !model.inactive(.video) else { model.noteInactive(.video); return }
+        model.select(.layer(id))
+        if model.selection == .layer(id) { model.announceSelection(id) }
+    }
+
+    /// A box in shares of the frame, in the preview's points.
+    private func rect(_ box: CGRect) -> CGRect {
+        CGRect(x: box.minX * size.width, y: box.minY * size.height, width: box.width * size.width, height: box.height * size.height)
+    }
+
+    private func draft(_ layer: LayerClip) -> LayerDraft {
+        if model.selection == .layer(layer.id), let layerDraft { return layerDraft }
+        return LayerDraft(box: layer.box, rotation: layer.rotation, crop: layer.crop)
+    }
+
+    /// The outlines and handles, only for overlays that are in the picture now.
+    @ViewBuilder private var layerBoxes: some View {
+        if model.tool != .framing {
+            let here = model.overlaysHere
+            if let id = model.croppingLayer, let layer = here.first(where: { $0.id == id }) {
+                cropBox(layer, draft: draft(layer))
+            } else {
+                if let hovered, !model.inactive(.video), !model.isSelected(.layer(hovered)), let layer = here.first(where: { $0.id == hovered }) {
+                    outline(layer, draft: draft(layer), selected: false)
+                }
+                ForEach(here.filter { model.isSelected(.layer($0.id)) && model.selection != .layer($0.id) }) { layer in
+                    outline(layer, draft: draft(layer), selected: true)
+                }
+                if let layer = here.first(where: { model.selection == .layer($0.id) }) {
+                    let now = draft(layer)
+                    outline(layer, draft: now, selected: true)
+                    if !model.inactive(.video) { handles(layer, draft: now) }
+                }
+            }
+        }
+    }
+
+    private func outline(_ layer: LayerClip, draft: LayerDraft, selected: Bool) -> some View {
+        OverlayOutline(rect: rect(draft.box), rotation: draft.rotation, size: size, name: model.overlayName(layer.id),
+                       symbol: model.inactive(.video) ? "lock.fill" : layer.isFullFrame ? "rectangle.fill.on.rectangle.fill" : "pip",
+                       selected: selected, moving: selected && layerDraft != nil && model.selection == .layer(layer.id))
+    }
+
+    /// One element for each overlay in the picture, so VoiceOver can find, pick, move and crop them.
+    private var layerElements: some View {
+        ForEach(Array(model.overlaysHere.enumerated()), id: \.element.id) { order, layer in
+            layerElement(layer).accessibilitySortPriority(Double(-order))
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func layerElement(_ layer: LayerClip) -> some View {
+        let now = draft(layer), box = rect(now.box), id = layer.id
+        let selected = model.isSelected(.layer(id))
+        let name: String = model.overlayName(id) + (model.croppingLayer == id ? ", cropping" : "")
+        let traits: AccessibilityTraits = selected ? [.isSelected, .isButton] : .isButton
+        return Color.clear
+            .frame(width: max(1, box.width), height: max(1, box.height))
+            .accessibilityElement()
+            .accessibilityLabel(name)
+            .accessibilityValue(layerValue(layer, draft: now))
+            .accessibilityAddTraits(traits)
+            .accessibilityHint(selected ? "The arrow keys move it" : "Selects it")
+            .accessibilityAction { act(on: id) { _ in } }
+            .accessibilityActions { layerActions(layer) }
+            .rotationEffect(.degrees(now.rotation))
+            .position(x: box.midX, y: box.midY)
+    }
+
+    @ViewBuilder private func layerActions(_ layer: LayerClip) -> some View {
+        let id = layer.id
+        Button("Move left 10 pixels") { act(on: id) { nudgeLayer($0, dx: -10, dy: 0) } }
+        Button("Move right 10 pixels") { act(on: id) { nudgeLayer($0, dx: 10, dy: 0) } }
+        Button("Move up 10 pixels") { act(on: id) { nudgeLayer($0, dx: 0, dy: -10) } }
+        Button("Move down 10 pixels") { act(on: id) { nudgeLayer($0, dx: 0, dy: 10) } }
+        Button("Rotate 15 degrees clockwise") { act(on: id) { turnLayer($0, by: 15) } }
+        Button("Rotate 15 degrees counterclockwise") { act(on: id) { turnLayer($0, by: -15) } }
+        Button(model.croppingLayer == id ? "Finish cropping" : "Crop") { model.toggleCrop(id) }
+        Button(layer.isFullFrame ? "Make inset" : "Make full frame") {
+            act(on: id) { model.setLayerFrame($0, inset: layer.isFullFrame) }
+        }
+    }
+
+    /// Selects an overlay for VoiceOver, then does something to it.
+    private func act(on id: UUID, _ body: (Int) -> Void) {
+        guard !model.inactive(.video) else { model.noteInactive(.video); return }
+        guard let i = model.edit.layers.firstIndex(where: { $0.id == id }) else { return }
+        if model.selection != .layer(id) {
+            model.setSelection(.layer(id), extra: [])
+            model.announceSelection(id)
+        }
+        takeKeys()
+        body(i)
+    }
+
+    private func turnLayer(_ index: Int, by degrees: Double) {
+        model.change { $0.layers[index].rotation = Self.normalized($0.layers[index].rotation + degrees) }
+    }
+
     private func layerValue(_ layer: LayerClip, draft: LayerDraft) -> String {
-        let x = Int(draft.box.minX * renderSize.width), y = Int(draft.box.minY * renderSize.height)
-        let w = Int(draft.box.width * renderSize.width), h = Int(draft.box.height * renderSize.height)
+        let x = Int(draft.box.minX * model.canvas.width), y = Int(draft.box.minY * model.canvas.height)
+        let w = Int(draft.box.width * model.canvas.width), h = Int(draft.box.height * model.canvas.height)
         var value = "\(x) across, \(y) down, \(w) by \(h)"
         if draft.rotation != 0 { value += ", rotated \(Int(draft.rotation)) degrees" }
         if layer.crop != .none { value += ", cropped to \(Int(layer.crop.scale * 100)) percent" }
         return value
     }
 
-    /// The box itself: drag to move, handles to resize, just outside the corners to rotate.
-    @ViewBuilder private func layerFrame(_ layer: LayerClip, draft: LayerDraft, rect: CGRect, cropping: Bool) -> some View {
-        let showing = layer.start <= model.frame && model.frame < layer.stop
-        let editable = !model.inactive(.video)
-        Rectangle()
-            .fill(Color.accentColor.opacity(layerDraft == nil || cropping ? 0.001 : 0.2))
-            .overlay(Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: showing ? [] : [5, 4])))
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("previewFrame"))
-                .onChanged {
-                    guard editable else { model.noteInactive(.video); return }
-                    cropping ? panCrop(layer, by: $0.translation) : moveLayer(layer, by: $0.translation)
-                }
-                .onEnded { _ in commitLayer(layer.id) })
-            .simultaneousGesture(TapGesture(count: 2).onEnded { editable ? model.toggleCrop(layer.id) : model.noteInactive(.video) })
-            .pointerStyle(editable ? .grabIdle : LockedCursor.style)
-        if editable && !cropping {
-            // A side on the edge of the preview has its handles and rotate areas inside the box,
-            // where they can be reached; a full-frame box would otherwise have them off the picture.
-            let inX = draft.rotation == 0 ? (left: rect.minX < 14, right: rect.maxX > size.width - 14) : (left: false, right: false)
-            let inY = draft.rotation == 0 ? (top: rect.minY < 14, bottom: rect.maxY > size.height - 14) : (top: false, bottom: false)
-            let flipX: (CGFloat) -> CGFloat = { hx in (hx < 0 && inX.left) || (hx > 0 && inX.right) ? -1 : 1 }
-            let flipY: (CGFloat) -> CGFloat = { hy in (hy < 0 && inY.top) || (hy > 0 && inY.bottom) ? -1 : 1 }
-            ForEach(0..<4, id: \.self) { n in
-                let h = Self.handles[n * 2]
-                layerRotateArea(layer, hx: h.x, hy: h.y, rect: rect, inward: (flipX(h.x) < 0 ? -1 : 1, flipY(h.y) < 0 ? -1 : 1))
+    /// Whether the selected overlay has a handle in the picture's bottom right corner, where the guide's button is.
+    private var cornerHandleInUse: Bool {
+        guard model.tool != .framing, !model.inactive(.video), let i = model.selectedLayer, model.isOnScreen(model.edit.layers[i]) else { return false }
+        let now = draft(model.edit.layers[i])
+        let corner = CGRect(x: size.width - 48, y: size.height - 48, width: 48, height: 48)
+        return Self.handleCentres(rect(now.box), rotation: now.rotation, in: size).values.contains { corner.contains($0) }
+    }
+
+    /// How big a handle's grab area is, whatever its drawn size.
+    static let grab: CGFloat = 24
+
+    /// Where each handle sits, by its index in `handles`. A handle always stays wholly in the picture, where it can
+    /// be reached, and one that would sit on a corner's (in a small or mostly hidden box) is left out.
+    static func handleCentres(_ rect: CGRect, rotation: Double, in size: CGSize) -> [Int: CGPoint] {
+        var centres: [Int: CGPoint] = [:]
+        for n in [0, 2, 4, 6, 1, 3, 5, 7] {
+            let p = turned(CGPoint(x: handles[n].x * rect.width / 2, y: handles[n].y * rect.height / 2), rect, rotation)
+            let c = CGPoint(x: min(max(p.x, grab / 2), max(grab / 2, size.width - grab / 2)),
+                            y: min(max(p.y, grab / 2), max(grab / 2, size.height - grab / 2)))
+            if n % 2 == 1, centres.values.contains(where: { max(abs($0.x - c.x), abs($0.y - c.y)) < grab }) { continue }
+            centres[n] = c
+        }
+        return centres
+    }
+
+    /// The areas just outside the corners that rotate, or just inside where the outside is off the picture.
+    static func rotateCentres(_ rect: CGRect, rotation: Double, in size: CGSize) -> [Int: CGPoint] {
+        var outside: [Int: CGPoint] = [:], inside: [Int: CGPoint] = [:]
+        let picture = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8)
+        for n in [0, 2, 4, 6] {
+            let h = handles[n]
+            func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                turned(CGPoint(x: h.x * (rect.width / 2 + x), y: h.y * (rect.height / 2 + y)), rect, rotation)
             }
-            ForEach(0..<8, id: \.self) { n in
-                let h = Self.handles[n]
-                let fx = flipX(h.x), fy = flipY(h.y)
-                Rectangle()
-                    .fill(.white)
-                    .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 1.5))
-                    .frame(width: 8, height: 8)
-                    .padding(4)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("previewFrame"))
-                        .onChanged { resizeLayer(layer, hx: h.x, hy: h.y, by: $0.translation) }
-                        .onEnded { _ in commitLayer(layer.id) })
-                    .pointerStyle(.frameResize(position: Self.position(h.x, h.y)))
-                    .offset(x: h.x * 8 * fx, y: h.y * 8 * fy)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(h.x, h.y))
-                    .accessibilityHidden(true)
-            }
+            if let p = [at(24, 24), at(24, -39), at(-39, 24)].first(where: { picture.contains($0) }) { outside[n] = p }
+            else { inside[n] = at(-39, -39) }
+        }
+        // One inside the box takes clicks meant for the video, so only when there's no other.
+        return outside.isEmpty ? inside : outside
+    }
+
+    /// A point given from the box's centre along its own sides, in the preview.
+    private static func turned(_ p: CGPoint, _ rect: CGRect, _ rotation: Double) -> CGPoint {
+        let a = rotation * .pi / 180
+        return CGPoint(x: rect.midX + p.x * cos(a) - p.y * sin(a), y: rect.midY + p.x * sin(a) + p.y * cos(a))
+    }
+
+    @ViewBuilder private func handles(_ layer: LayerClip, draft: LayerDraft) -> some View {
+        let rect = rect(draft.box)
+        let turns = Self.rotateCentres(rect, rotation: draft.rotation, in: size)
+        let centres = Self.handleCentres(rect, rotation: draft.rotation, in: size)
+        ForEach(turns.keys.sorted(), id: \.self) { n in
+            let h = Self.handles[n]
+            Color.clear
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+                .pointerStyle(RotateCursor.style(hx: h.x, hy: h.y, degrees: draft.rotation))
+                .onHover { overHandle = $0; updateHover() }
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("previewFrame"))
+                    .onChanged { rotateLayer(layer, drag: $0, centre: CGPoint(x: rect.midX, y: rect.midY)) }
+                    .onEnded { _ in rotateStart = nil; commitLayer(layer.id) })
+                .help("Drag to rotate. Hold ⇧ to snap to 15°.")
+                .accessibilityHidden(true)
+                .position(turns[n]!)
+        }
+        ForEach(centres.keys.sorted(), id: \.self) { n in
+            let h = Self.handles[n]
+            Rectangle()
+                .fill(.white)
+                .overlay(Rectangle().strokeBorder(.black, lineWidth: 1.5))
+                .frame(width: 10, height: 10)
+                .rotationEffect(.degrees(draft.rotation))
+                .frame(width: Self.grab, height: Self.grab)
+                .contentShape(Rectangle())
+                .onHover { overHandle = $0; updateHover() }
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("previewFrame"))
+                    .onChanged { resizeLayer(layer, hx: h.x, hy: h.y, by: $0.translation) }
+                    .onEnded { _ in commitLayer(layer.id) })
+                .pointerStyle(.frameResize(position: Self.position(h.x, h.y)))
+                .help("Drag to resize. ⇧ changes the shape, ⌥ resizes from the centre.")
+                .accessibilityHidden(true)
+                .position(centres[n]!)
         }
     }
 
-    /// In crop mode: the whole source as it sits behind the box, dashed, with corners to scale it.
-    @ViewBuilder private func cropOutline(_ layer: LayerClip, draft: LayerDraft, rect: CGRect) -> some View {
+    /// Crop mode: everything outside the box is dimmed, and the whole source is outlined as it sits behind the box,
+    /// with round handles to scale it. Dragging anywhere else on the picture moves it.
+    @ViewBuilder private func cropBox(_ layer: LayerClip, draft: LayerDraft) -> some View {
+        let box = rect(draft.box)
+        let turn = CGAffineTransform(translationX: box.midX, y: box.midY).rotated(by: draft.rotation * .pi / 180).translatedBy(x: -box.midX, y: -box.midY)
+        Path { path in
+            path.addRect(CGRect(origin: .zero, size: size))
+            path.addPath(Path(box).applying(turn))
+        }
+        .fill(.black.opacity(contrast == .increased ? 0.75 : 0.6), style: FillStyle(eoFill: true))
+        .allowsHitTesting(false).accessibilityHidden(true)
+        outline(layer, draft: draft, selected: true)
         if let source = model.sourceSize(layer.file) {
-            let k = size.width / renderSize.width
-            let boxPx = CGSize(width: rect.width / k, height: rect.height / k)
-            let c = LayerArt.contentRect(source: source, box: boxPx, crop: draft.crop)
-            let outline = CGRect(x: c.minX * k, y: c.minY * k, width: c.width * k, height: c.height * k)
+            let k = size.width / model.canvas.width
+            let c = LayerArt.contentRect(source: source, box: CGSize(width: box.width / k, height: box.height / k), crop: draft.crop)
+            let whole = CGRect(x: box.minX + c.minX * k, y: box.minY + c.minY * k, width: c.width * k, height: c.height * k)
+            let edge = Path(whole).applying(turn)
             ZStack {
-                Rectangle().fill(.black.opacity(0.35))
-                Rectangle().strokeBorder(Color.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                ForEach(0..<4, id: \.self) { n in
-                    let h = Self.handles[n * 2]
-                    Circle().fill(Color.yellow).frame(width: 10, height: 10).padding(4)
-                        .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("previewFrame"))
-                            .onChanged { scaleCrop(layer, hx: h.x, hy: h.y, by: $0.translation, outline: outline) }
-                            .onEnded { _ in commitLayer(layer.id) })
-                        .pointerStyle(.frameResize(position: Self.position(h.x, h.y)))
-                        .offset(x: h.x * 9, y: h.y * 9)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(h.x, h.y))
-                        .accessibilityHidden(true)
-                }
+                edge.stroke(.black.opacity(0.8), lineWidth: 3)
+                edge.stroke(.white, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
             }
-            .frame(width: outline.width, height: outline.height)
-            .position(x: outline.midX, y: outline.midY)
-            .allowsHitTesting(true)
-            .accessibilityHidden(true)
+            .allowsHitTesting(false).accessibilityHidden(true)
+            // Turned with the box, about the box's centre.
+            let centre = CGPoint(x: whole.midX, y: whole.midY).applying(turn)
+            let placed = CGRect(x: centre.x - whole.width / 2, y: centre.y - whole.height / 2, width: whole.width, height: whole.height)
+            let centres = Self.handleCentres(placed, rotation: draft.rotation, in: size)
+            ForEach([0, 2, 4, 6], id: \.self) { n in
+                let h = Self.handles[n]
+                Circle().fill(.white).overlay(Circle().strokeBorder(.black, lineWidth: 1.5))
+                    .frame(width: 12, height: 12)
+                    .frame(width: Self.grab, height: Self.grab)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("previewFrame"))
+                        .onChanged { scaleCrop(layer, hx: h.x, hy: h.y, by: $0.translation, outline: whole) }
+                        .onEnded { _ in commitLayer(layer.id) })
+                    .pointerStyle(.frameResize(position: Self.position(h.x, h.y)))
+                    .help("Drag to scale the video in its box")
+                    .accessibilityHidden(true)
+                    .position(centres[n]!)
+            }
         }
     }
 
@@ -901,21 +1255,6 @@ struct PreviewSurface: View {
         withoutAnimation { layerDraft = draft }
     }
 
-    private func layerRotateArea(_ layer: LayerClip, hx: CGFloat, hy: CGFloat, rect: CGRect,
-                                 inward: (CGFloat, CGFloat) = (1, 1)) -> some View {
-        Color.clear
-            .frame(width: 30, height: 30)
-            .contentShape(Rectangle())
-            .pointerStyle(RotateCursor.style(hx: hx, hy: hy, degrees: layerDraft?.rotation ?? layer.rotation))
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("previewFrame"))
-                .onChanged { rotateLayer(layer, drag: $0, centre: CGPoint(x: rect.midX, y: rect.midY)) }
-                .onEnded { _ in rotateStart = nil; commitLayer(layer.id) })
-            .offset(x: hx * (inward.0 < 0 ? -34 : 22), y: hy * (inward.1 < 0 ? -34 : 22))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(hx, hy))
-            .help("Drag to rotate. Hold ⇧ to snap to 15°.")
-            .accessibilityHidden(true)
-    }
-
     private func rotateLayer(_ layer: LayerClip, drag: DragGesture.Value, centre c: CGPoint) {
         guard !model.locked.contains(.video) else { return }
         var draft = draftStart(layer)
@@ -933,13 +1272,16 @@ struct PreviewSurface: View {
     private func panCrop(_ layer: LayerClip, by t: CGSize) {
         guard !model.locked.contains(.video) else { return }
         var draft = draftStart(layer)
-        let k = size.width / renderSize.width
+        let k = size.width / model.canvas.width
         // Drag in the box's own axes, in output pixels.
         let a = draft.rotation * .pi / 180
         let lx = (t.width * cos(a) + t.height * sin(a)) / k
         let ly = (-t.width * sin(a) + t.height * cos(a)) / k
-        draft.crop.x = (layerStart!.crop.x + lx).rounded()
-        draft.crop.y = (layerStart!.crop.y + ly).rounded()
+        // From where it can be, so a crop saved out of bounds answers at once.
+        let from = model.limited(layerStart!.crop, for: layer)
+        draft.crop.x = (from.x + lx).rounded()
+        draft.crop.y = (from.y + ly).rounded()
+        draft.crop = model.limited(draft.crop, for: layer)
         withoutAnimation { layerDraft = draft }
     }
 
@@ -953,38 +1295,53 @@ struct PreviewSurface: View {
         let ly = -t.width * sin(a) + t.height * cos(a)
         let grow = max(hx * lx / max(1, outline.width), hy * ly / max(1, outline.height)) * 2
         draft.crop.scale = min(4, max(1, start.scale * (1 + grow)))
+        // The part of the picture in the middle of the box stays there.
+        let k = draft.crop.scale / max(0.25, start.scale)
+        draft.crop.x = (start.x * k).rounded()
+        draft.crop.y = (start.y * k).rounded()
+        draft.crop = model.limited(draft.crop, for: layer)
         withoutAnimation { layerDraft = draft }
     }
 
     private func commitLayer(_ id: UUID) {
-        defer { layerDraft = nil; layerStart = nil; focused = true }
+        defer { layerDraft = nil; layerStart = nil; overHandle = false; takeKeys() }
         guard let draft = layerDraft, let index = model.edit.layers.firstIndex(where: { $0.id == id }) else { return }
         // Snap to whole output pixels, and back to exactly full frame when it's within a pixel of it.
-        var box = CGRect(x: (draft.box.minX * renderSize.width).rounded() / renderSize.width,
-                         y: (draft.box.minY * renderSize.height).rounded() / renderSize.height,
-                         width: (draft.box.width * renderSize.width).rounded() / renderSize.width,
-                         height: (draft.box.height * renderSize.height).rounded() / renderSize.height)
+        var box = CGRect(x: (draft.box.minX * model.canvas.width).rounded() / model.canvas.width,
+                         y: (draft.box.minY * model.canvas.height).rounded() / model.canvas.height,
+                         width: (draft.box.width * model.canvas.width).rounded() / model.canvas.width,
+                         height: (draft.box.height * model.canvas.height).rounded() / model.canvas.height)
         if abs(box.minX) < 0.001 && abs(box.minY) < 0.001 && abs(box.width - 1) < 0.001 && abs(box.height - 1) < 0.001 {
             box = LayerClip.fullFrame
         }
+        // Resizing keeps the same part of the picture in the box.
+        let crop = draft.crop == model.edit.layers[index].crop ? model.crop(of: model.edit.layers[index], in: box) : draft.crop
         model.change {
             $0.layers[index].box = box
             $0.layers[index].rotation = draft.rotation
-            $0.layers[index].crop = draft.crop
+            $0.layers[index].crop = crop
         }
     }
 
     private func nudgeLayer(_ index: Int, dx: CGFloat, dy: CGFloat) {
-        guard !model.locked.contains(.video), model.edit.layers.indices.contains(index) else { return }
-        model.change {
-            if self.model.croppingLayer == $0.layers[index].id {
-                $0.layers[index].crop.x += dx
-                $0.layers[index].crop.y += dy
-            } else {
-                $0.layers[index].box.origin.x += dx / renderSize.width
-                $0.layers[index].box.origin.y += dy / renderSize.height
-            }
+        guard model.edit.layers.indices.contains(index) else { return }
+        guard !model.inactive(.video) else { model.noteInactive(.video); return }
+        let layer = model.edit.layers[index]
+        if model.croppingLayer == layer.id {
+            let from = model.limited(layer.crop, for: layer)
+            model.setCrop(index) { $0.x = from.x + dx; $0.y = from.y + dy }
+            return
         }
+        // Like a drag, its centre stays on the picture so it can't be lost. One already past it can come back.
+        func moved(_ from: CGFloat, _ length: CGFloat, _ by: CGFloat) -> CGFloat {
+            let middle = from + length / 2, next = middle + by
+            return (by > 0 ? max(middle, min(1, next)) : min(middle, max(0, next))) - length / 2
+        }
+        let box = CGRect(x: dx == 0 ? layer.box.minX : moved(layer.box.minX, layer.box.width, dx / model.canvas.width),
+                         y: dy == 0 ? layer.box.minY : moved(layer.box.minY, layer.box.height, dy / model.canvas.height),
+                         width: layer.box.width, height: layer.box.height)
+        guard box != layer.box else { return }
+        model.change { $0.layers[index].box = box }
     }
 
     // MARK: Text box handles
@@ -1044,7 +1401,7 @@ struct PreviewSurface: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("previewFrame"))
                 .onChanged { resize(item, hx: hx, hy: hy, by: $0.translation) }
-                .onEnded { _ in resizeStart = nil; focused = true })
+                .onEnded { _ in resizeStart = nil; takeKeys() })
             .pointerStyle(.frameResize(position: Self.position(hx, hy)))
             .offset(x: hx * 8, y: hy * 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(hx, hy))
@@ -1071,7 +1428,7 @@ struct PreviewSurface: View {
             .pointerStyle(RotateCursor.style(hx: hx, hy: hy, degrees: item.rotation))
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("previewFrame"))
                 .onChanged { rotate(item, drag: $0) }
-                .onEnded { _ in rotateStart = nil; focused = true })
+                .onEnded { _ in rotateStart = nil; takeKeys() })
             .offset(x: hx * 22, y: hy * 22)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(hx, hy))
             .help("Drag to rotate. Hold ⇧ to snap to 15°.")
@@ -1163,7 +1520,7 @@ struct PreviewSurface: View {
         let half = model.edit.texts.first(where: { $0.id == item }).map(halfExtent) ?? .zero
         let tx = 8 / size.width, ty = 8 / size.height
         var p = point
-        let safe = SafeArea.rect
+        let safe = SafeArea.rect(model.edit.canvas)
         for (target, centre) in [(0.5, 0.5), (safe.minX, safe.minX + half.width), (safe.maxX, safe.maxX - half.width)] {
             let probe = target == 0.5 ? p.x : (target == safe.minX ? p.x - half.width : p.x + half.width)
             if abs(probe - target) < tx { p.x = centre; snapX = target; break }
@@ -1188,6 +1545,7 @@ struct PreviewSurface: View {
 
     /// Arrow keys move the selected text 1 output pixel, or 10 with ⇧, while the preview has focus.
     private func nudgeText(_ press: KeyPress) -> KeyPress.Result {
+        guard model.previewTakesArrows else { return .ignored }
         if let i = model.selectedLayer {
             let step: CGFloat = press.modifiers.contains(.shift) ? 10 : 1
             switch press.key {
@@ -1215,8 +1573,8 @@ struct PreviewSurface: View {
     private func move(_ id: UUID, dx: CGFloat, dy: CGFloat) {
         guard let i = model.edit.texts.firstIndex(where: { $0.id == id }) else { return }
         model.change { edit in
-            edit.texts[i].x = min(1, max(0, edit.texts[i].x + dx / renderSize.width))
-            edit.texts[i].y = min(1, max(0, edit.texts[i].y + dy / renderSize.height))
+            edit.texts[i].x = min(1, max(0, edit.texts[i].x + dx / model.canvas.width))
+            edit.texts[i].y = min(1, max(0, edit.texts[i].y + dy / model.canvas.height))
         }
     }
 
@@ -1248,6 +1606,7 @@ struct PreviewSurface: View {
             model.addText(at: model.frame, point: model.pointerPoint)
         }
         .disabled(model.edit.clips.isEmpty)
+        previewOverlayItems
         if case .text = model.selection {
             Button("Center Text Across") {
                 if let i = model.selectedText { model.change { $0.texts[i].x = 0.5 } }
@@ -1266,6 +1625,32 @@ struct PreviewSurface: View {
             Button("Delete", role: .destructive) { model.deleteSelection() }
         }
     }
+
+    /// What can be done to the overlay under the pointer (or the selected one), and a way to pick any overlay here,
+    /// also one that's covered.
+    @ViewBuilder private var previewOverlayItems: some View {
+        let here = model.overlaysHere
+        if !here.isEmpty {
+            Divider()
+            if let id = model.croppingLayer {
+                Button("Finish Cropping") { model.endCrop() }
+                Button("Cancel Cropping \(model.overlayName(id))") { model.endCrop(cancel: true) }
+            } else if let layer = here.first(where: { $0.id == hovered }) ?? here.first(where: { model.selection == .layer($0.id) }) {
+                Button("Crop \(model.overlayName(layer.id)) in Preview") { model.toggleCrop(layer.id) }
+                Button(layer.isFullFrame ? "Make \(model.overlayName(layer.id)) an Inset" : "Make \(model.overlayName(layer.id)) Full Frame") {
+                    act(on: layer.id) { model.setLayerFrame($0, inset: layer.isFullFrame) }
+                }
+            }
+            Menu("Select Overlay") {
+                ForEach(here) { layer in
+                    Toggle(model.overlayName(layer.id), isOn: Binding(get: { model.selection == .layer(layer.id) },
+                                                                      set: { _ in act(on: layer.id) { _ in } }))
+                }
+            }
+            Divider()
+        }
+    }
+
     private func apply(_ box: CGRect) {
         if let id = model.framingZoom, let i = model.edit.zooms.firstIndex(where: { $0.id == id }) {
             model.change { $0.zooms[i].box = Zoom.fitted(box) }
@@ -1281,6 +1666,56 @@ struct PreviewSurface: View {
         let x1 = min(1, max(0, start.x / size.width)), x2 = min(1, max(0, end.x / size.width))
         let y1 = min(1, max(0, start.y / size.height)), y2 = min(1, max(0, end.y / size.height))
         return CGRect(x: min(x1, x2), y: min(y1, y2), width: abs(x2 - x1), height: abs(y2 - y1))
+    }
+}
+
+/// An overlay's outline and name in the preview. Selected, it's the green of the timeline's ring; under the pointer,
+/// white. Dark and light lines side by side keep 3:1 against any picture.
+struct OverlayOutline: View {
+    let rect: CGRect
+    let rotation: Double
+    /// The preview's size, so the name stays in the picture.
+    let size: CGSize
+    let name: String
+    let symbol: String
+    let selected: Bool
+    var moving = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let line: CGFloat = contrast == .increased ? 3 : selected ? 2 : 1.5
+        // On light, the ring's green is dark and needs a light line beside it as well.
+        let inner: Color = selected && scheme == .light ? .white : .black
+        ZStack {
+            Rectangle().fill(Brand.live.opacity(moving ? 0.15 : 0))
+            Rectangle().inset(by: 1 + line).strokeBorder(inner, lineWidth: 1)
+            Rectangle().inset(by: 1).strokeBorder(selected ? Brand.live : .white, lineWidth: line)
+            Rectangle().strokeBorder(.black, lineWidth: 1)
+        }
+        .frame(width: max(1, rect.width), height: max(1, rect.height))
+        .rotationEffect(.degrees(rotation))
+        .position(x: rect.midX, y: rect.midY)
+        .overlay(alignment: .topLeading) { tag }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var tag: some View {
+        let a = rotation * .pi / 180
+        let w = abs(rect.width * cos(a)) + abs(rect.height * sin(a)), h = abs(rect.width * sin(a)) + abs(rect.height * cos(a))
+        let left = rect.midX - w / 2, top = rect.midY - h / 2
+        let above = top >= 34
+        return HStack(spacing: 4) {
+            Image(systemName: symbol).font(.system(size: 10, weight: .bold))
+            Text(name).font(.system(size: 11, weight: .semibold)).fixedSize()
+        }
+        .foregroundStyle(selected ? Brand.onLive : .white)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(selected ? Brand.live : .black, in: .rect(cornerRadius: 5))
+        .overlay(RoundedRectangle(cornerRadius: 5).inset(by: -1).strokeBorder(selected && scheme == .dark ? .black : .white, lineWidth: 1))
+        // Above the box, clear of its corner handle, or inside it where there's no room.
+        .offset(x: min(max(left, 0) + (above ? 0 : 30), max(4, size.width - 104)), y: above ? top - 32 : min(max(top, 0) + 8, size.height - 26))
     }
 }
 
@@ -1309,11 +1744,13 @@ struct FramingBoxShape: View {
 
 /// Hatches the edges of the frame where social apps' buttons and captions sit, with a short label.
 struct SafeAreaGuide: View {
+    let canvas: VideoShape
     let size: CGSize
 
     var body: some View {
-        let safe = CGRect(x: SafeArea.rect.minX * size.width, y: SafeArea.rect.minY * size.height,
-                          width: SafeArea.rect.width * size.width, height: SafeArea.rect.height * size.height)
+        let area = SafeArea.rect(canvas)
+        let safe = CGRect(x: area.minX * size.width, y: area.minY * size.height,
+                          width: area.width * size.width, height: area.height * size.height)
         ZStack(alignment: .topLeading) {
             Hatch(color: .white)
                 .opacity(0.35)
@@ -1336,7 +1773,8 @@ struct SafeAreaGuide: View {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .allowsHitTesting(false)
         .accessibilityElement()
-        .accessibilityLabel("Safe-area guide. Social apps' buttons and captions may cover the hatched edges.")
+        .accessibilityLabel(canvas.isSocial ? "Safe-area guide. Social apps' buttons and captions may cover the hatched edges."
+                            : "Safe-area guide. Text is easiest to read inside the hatched edges.")
     }
 }
 
@@ -1452,8 +1890,7 @@ struct InspectorPanel: View {
         }
         if let i = model.selectedLayer {
             let layer = model.edit.layers[i]
-            let number = (model.edit.layers.sorted { $0.start < $1.start }.firstIndex { $0.id == layer.id } ?? i) + 1
-            return ("Overlay \(number)", "\(clock(frames: layer.start)) → \(clock(frames: layer.stop)) · \(seconds(layer.count))", EditorModel.Track.video.color)
+            return (model.overlayName(layer.id), "\(clock(frames: layer.start)) → \(clock(frames: layer.stop)) · \(seconds(layer.count))", EditorModel.Track.video.color)
         }
         if case .input(let key) = model.selection, let item = model.placedEvents.first(where: { $0.key == key }) {
             return (item.event.title, "At \(clock(frames: item.frame))", EditorModel.Track.input.color)
@@ -1560,6 +1997,7 @@ struct LayerInspector: View {
         let layer = model.edit.layers[index]
         let box = layer.box
         LabeledContent("Source") { Text(layer.file.lastPathComponent).lineLimit(1).truncationMode(.middle) }
+        if let size = model.sourceSize(layer.file) { LabeledContent("Shape") { ShapeTag(size) } }
         InspectorSection("Frame") {
             Picker("Frame", selection: Binding(get: { layer.isFullFrame }, set: { full in model.setLayerFrame(index, inset: !full) })) {
                 Text("Full Frame").tag(true)
@@ -1570,19 +2008,19 @@ struct LayerInspector: View {
             .accessibilityLabel("Frame")
             .arrowsCycle(layer.isFullFrame, through: [true, false]) { full in model.setLayerFrame(index, inset: !full) }
             HStack(spacing: 8) {
-                NumberField(label: "X", value: box.minX * renderSize.width, range: -renderSize.width...renderSize.width) { v in
-                    model.change { $0.layers[index].box.origin.x = v / renderSize.width }
+                NumberField(label: "X", value: box.minX * model.canvas.width, range: -model.canvas.width...model.canvas.width) { v in
+                    model.change { $0.layers[index].box.origin.x = v / model.canvas.width }
                 }
-                NumberField(label: "Y", value: box.minY * renderSize.height, range: -renderSize.height...renderSize.height) { v in
-                    model.change { $0.layers[index].box.origin.y = v / renderSize.height }
+                NumberField(label: "Y", value: box.minY * model.canvas.height, range: -model.canvas.height...model.canvas.height) { v in
+                    model.change { $0.layers[index].box.origin.y = v / model.canvas.height }
                 }
             }
             HStack(spacing: 8) {
-                NumberField(label: "W", value: box.width * renderSize.width, range: 40...renderSize.width * 2) { v in
-                    model.change { $0.layers[index].box.size.width = v / renderSize.width }
+                NumberField(label: "W", value: box.width * model.canvas.width, range: 40...model.canvas.width * 2) { v in
+                    model.setLayerBox(index, CGRect(x: box.minX, y: box.minY, width: v / model.canvas.width, height: box.height))
                 }
-                NumberField(label: "H", value: box.height * renderSize.height, range: 40...renderSize.height * 2) { v in
-                    model.change { $0.layers[index].box.size.height = v / renderSize.height }
+                NumberField(label: "H", value: box.height * model.canvas.height, range: 40...model.canvas.height * 2) { v in
+                    model.setLayerBox(index, CGRect(x: box.minX, y: box.minY, width: box.width, height: v / model.canvas.height))
                 }
             }
             HStack(spacing: 8) {
@@ -1593,10 +2031,16 @@ struct LayerInspector: View {
                     .disabled(layer.rotation == 0)
                     .accessibilityLabel("Reset rotation")
             }
-            Text("Drag the box in the preview to move it. Drag a corner to resize it keeping its shape (⇧ to change the shape, ⌥ from the centre); just outside a corner, drag to rotate (⇧ snaps to 15°).")
+            Text("Click the video in the preview to select it and drag to move it. Drag a corner to resize it keeping its shape (⇧ to change the shape, ⌥ from the centre); just outside a corner, drag to rotate (⇧ snaps to 15°).")
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button("Reset to Full Frame") { model.setLayerFrame(index, inset: false) }
-                .disabled(layer.isFullFrame && layer.rotation == 0)
+            VStack(alignment: .leading, spacing: 8) {
+                if CameraTake.isTake(layer.file) {
+                    Button("Place in Corner") { model.placeInCorner(index) }
+                        .help("Small, at the corner chosen in Settings › Video, where a new camera take lands. Resets its crop and rotation.")
+                }
+                Button("Reset to Full Frame") { model.setLayerFrame(index, inset: false) }
+                    .disabled(layer.isFullFrame && layer.rotation == 0)
+            }
         }
         InspectorSection("Crop") {
             Picker("Crop", selection: Binding(get: { layer.crop.fill }, set: { v in model.setLayerFill(index, v) })) {
@@ -1612,15 +2056,15 @@ struct LayerInspector: View {
                     .help("Shrinks the box to the picture, so the handles sit on what you can see")
             }
             NumberField(label: "Scale", value: layer.crop.scale * 100, range: 100...400, unit: "percent") { v in
-                model.change { $0.layers[index].crop.scale = v / 100 }
+                model.setCrop(index) { $0.scale = v / 100 }
             }
             HStack(spacing: 8) {
-                NumberField(label: "Offset X", value: layer.crop.x, range: -4000...4000) { v in model.change { $0.layers[index].crop.x = v } }
-                NumberField(label: "Offset Y", value: layer.crop.y, range: -4000...4000) { v in model.change { $0.layers[index].crop.y = v } }
+                NumberField(label: "Offset X", value: layer.crop.x, range: -4000...4000) { v in model.setCrop(index) { $0.x = v } }
+                NumberField(label: "Offset Y", value: layer.crop.y, range: -4000...4000) { v in model.setCrop(index) { $0.y = v } }
             }
             HStack(spacing: 8) {
                 Button(model.croppingLayer == layer.id ? "Done" : "Crop in Preview") { model.toggleCrop(layer.id) }
-                    .help("Drag the video inside its box to choose what shows; drag a corner of the outline to scale it. Return or Escape when done.")
+                    .help("Drag the video inside its box to choose what shows; drag a round handle to scale it. Return when done, Escape to cancel.")
                 Button("Reset Crop") { model.change { $0.layers[index].crop = .none } }
                     .disabled(layer.crop == .none)
             }
@@ -1780,6 +2224,7 @@ struct ClipInspector: View {
     @ViewBuilder private func content(_ index: Int) -> some View {
         let clip = model.edit.clips[index]
         LabeledContent("Source") { Text(clip.file.lastPathComponent).lineLimit(1).truncationMode(.middle) }
+        if let size = model.sourceSize(clip.file) { LabeledContent("Shape") { ShapeTag(size) } }
         LabeledContent("Source range") {
             Text("\(clock(frames: clip.first)) – \(clock(frames: clip.end)) of \(clock(frames: model.sourceLength(clip)))")
                 .font(.system(size: 11).monospacedDigit())
@@ -1862,11 +2307,11 @@ struct TextInspector: View {
             .accessibilityHint("Return adds a line break")
         InspectorSection("Position") {
             HStack(spacing: 8) {
-                NumberField(label: "X", value: item.x * renderSize.width, range: 0...renderSize.width) { v in
-                    model.change { $0.texts[index].x = v / renderSize.width }
+                NumberField(label: "X", value: item.x * model.canvas.width, range: 0...model.canvas.width) { v in
+                    model.change { $0.texts[index].x = v / model.canvas.width }
                 }
-                NumberField(label: "Y", value: item.y * renderSize.height, range: 0...renderSize.height) { v in
-                    model.change { $0.texts[index].y = v / renderSize.height }
+                NumberField(label: "Y", value: item.y * model.canvas.height, range: 0...model.canvas.height) { v in
+                    model.change { $0.texts[index].y = v / model.canvas.height }
                 }
             }
             HStack {
@@ -1879,13 +2324,13 @@ struct TextInspector: View {
         }
         InspectorSection("Box") {
             HStack(spacing: 8) {
-                NumberField(label: "W", value: (item.width ?? 0) * renderSize.width, range: 0...renderSize.width,
+                NumberField(label: "W", value: (item.width ?? 0) * model.canvas.width, range: 0...model.canvas.width,
                             format: Self.auto, parse: Self.parseAuto) { v in
-                    model.change { $0.texts[index].width = v < 1 ? nil : max(40, v) / renderSize.width }
+                    model.change { $0.texts[index].width = v < 1 ? nil : max(40, v) / model.canvas.width }
                 }
-                NumberField(label: "H", value: (item.height ?? 0) * renderSize.height, range: 0...renderSize.height,
+                NumberField(label: "H", value: (item.height ?? 0) * model.canvas.height, range: 0...model.canvas.height,
                             format: Self.auto, parse: Self.parseAuto) { v in
-                    model.change { $0.texts[index].height = v < 1 ? nil : max(20, v) / renderSize.height }
+                    model.change { $0.texts[index].height = v < 1 ? nil : max(20, v) / model.canvas.height }
                 }
             }
             HStack(spacing: 8) {
@@ -2014,8 +2459,7 @@ struct ProjectSummary: View {
                 Button("Import…", action: model.importVideo)
             }
         } else {
-            LabeledContent("Output", value: "Social demo, 1080 × 1920")
-                .help("Export makes a 9:16 video for now")
+            VideoShapePicker(model: model, selection: Binding(get: { model.edit.canvas }, set: { model.setShape($0) }))
             LabeledContent("Zooms", value: "\(model.edit.zooms.count)")
             LabeledContent("Text", value: "\(model.edit.texts.count)")
             LabeledContent("Clicks and shortcuts", value: "\(model.placedEvents.count)")
@@ -2038,17 +2482,58 @@ struct ProjectSummary: View {
 struct StoryboardView: View {
     @ObservedObject var model: EditorModel
 
+    /// Every picture has the same height, so rows line up whatever shapes are in them. Lower when some are wide,
+    /// so more than two fit in a row.
+    private var pictureHeight: CGFloat {
+        model.edit.clips.contains { StoryboardCard.aspect($0, model) > 1.2 } ? 184 : 220
+    }
+
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 190), spacing: 14)], alignment: .leading, spacing: 14) {
-                ForEach(Array(model.edit.clips.enumerated()), id: \.element.id) { index, clip in
-                    StoryboardCard(model: model, index: index, clip: clip)
+        GeometryReader { geometry in
+            ScrollView {
+                CardFlow(spacing: 14) {
+                    ForEach(Array(model.edit.clips.enumerated()), id: \.element.id) { index, clip in
+                        StoryboardCard(model: model, index: index, clip: clip, height: pictureHeight,
+                                       maxWidth: max(200, geometry.size.width - 32 - 16))
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                if model.edit.clips.isEmpty {
+                    Text("No clips yet. Record with ⌘⇧N or import with ⌘I.").foregroundStyle(.secondary).padding(40)
+                        .frame(maxWidth: .infinity)
                 }
             }
-            .padding(16)
-            if model.edit.clips.isEmpty {
-                Text("No clips yet. Record with ⌘⇧N or import with ⌘I.").foregroundStyle(.secondary).padding(40)
-            }
+        }
+    }
+}
+
+/// Cards of different widths in rows, in the order they're written.
+struct CardFlow: Layout {
+    var spacing: CGFloat = 14
+
+    private func place(_ subviews: Subviews, width: CGFloat) -> (points: [CGPoint], size: CGSize) {
+        var points: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, widest: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width + 0.5 { x = 0; y += row + spacing; row = 0 }
+            points.append(CGPoint(x: x, y: y))
+            widest = max(widest, x + size.width)
+            x += size.width + spacing
+            row = max(row, size.height)
+        }
+        return (points, CGSize(width: widest, height: y + row))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        place(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        // The width the size was worked out for: bounds are only as wide as the widest row.
+        for (view, p) in zip(subviews, place(subviews, width: proposal.width ?? bounds.width).points) {
+            view.place(at: CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y), proposal: .unspecified)
         }
     }
 }
@@ -2057,21 +2542,28 @@ struct StoryboardCard: View {
     @ObservedObject var model: EditorModel
     let index: Int
     let clip: Clip
+    let height: CGFloat
+    let maxWidth: CGFloat
     @State private var targeted = false
+
+    /// The recording's own shape. The video's, until the file has been read.
+    static func aspect(_ clip: Clip, _ model: EditorModel) -> CGFloat {
+        guard let size = model.sourceSize(clip.file), size.width > 0, size.height > 0 else { return model.edit.canvas.aspect }
+        return size.width / size.height
+    }
 
     var body: some View {
         let selected: Bool = model.selection == .clip(clip.id)
-        VStack(alignment: .leading, spacing: 6) {
-            ClipStrip(clip: clip, height: 220, maxFrames: 1)
-                .frame(height: 220)
-                .frame(maxWidth: .infinity)
-                .clipShape(.rect(cornerRadius: 10))
-            HStack {
-                Text("Clip \(index + 1)").font(.system(size: 12, weight: .semibold))
-                Spacer()
-                Text(clock(frames: clip.count)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-            }
-        }
+        let source = model.sourceSize(clip.file)
+        let aspect = Self.aspect(clip, model)
+        let width = min(maxWidth, height * aspect)
+        let picture = CGSize(width: width, height: width / aspect)
+        let crop = ShapeCrop(source: aspect, video: model.edit.canvas.aspect)
+        let label: String = "Clip \(index + 1), \(spoken(frames: clip.count))" + (source.map { ", " + ShapeName($0).spoken } ?? "")
+        let cropHelp: String = crop.isVisible ? "The dimmed \(crop.edges) fall outside the video's shape, \(model.edit.canvas.name.text)" : ""
+        let cropValue: String = crop.isVisible ? "The video's shape cuts off its \(crop.edges)" : ""
+        card(picture: picture, crop: crop, source: source)
+        .frame(width: max(104, picture.width))
         .padding(8)
         .background(Brand.raised, in: .rect(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? Brand.live : .primary.opacity(0.12),
@@ -2100,19 +2592,65 @@ struct StoryboardCard: View {
             Button("Move Later") { model.moveClip(clip.id, to: index + 1) }.disabled(index == model.edit.clips.count - 1)
             Button("Delete", role: .destructive) { model.selection = .clip(clip.id); model.deleteSelection() }
         }
+        .help(cropHelp)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Clip \(index + 1), \(spoken(frames: clip.count))")
+        .accessibilityLabel(label)
+        .accessibilityValue(cropValue)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { model.selection = .clip(clip.id) }
         .accessibilityAction(named: "Move earlier") { model.moveClip(clip.id, to: index - 1) }
         .accessibilityAction(named: "Move later") { model.moveClip(clip.id, to: index + 1) }
         .accessibilityAction(named: "Delete") { model.selection = .clip(clip.id); model.deleteSelection() }
     }
+
+    private func card(picture: CGSize, crop: ShapeCrop, source: CGSize?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ClipStrip(clip: clip, height: picture.height, maxFrames: 1)
+                .frame(width: picture.width, height: picture.height)
+                .overlay { if crop.isVisible { CroppedEdges(crop: crop) } }
+                .clipShape(.rect(cornerRadius: min(10, min(picture.width, picture.height) / 6)))
+                // A very long strip is lower than the rest and a very thin one narrower than its title.
+                .frame(minWidth: 104, minHeight: height)
+            HStack(spacing: 6) {
+                Text("Clip \(index + 1)").font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+                Spacer(minLength: 0)
+                Text(clock(frames: clip.count)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                    .lineLimit(1).fixedSize()
+            }
+            if let source { ShapeTag(source) }
+        }
+    }
+}
+
+/// Dims the parts of a recording that the video's shape cuts off.
+struct CroppedEdges: View {
+    let crop: ShapeCrop
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let shown = CGRect(x: size.width * (1 - crop.width) / 2, y: size.height * (1 - crop.height) / 2,
+                               width: size.width * crop.width, height: size.height * crop.height)
+            Path { $0.addRect(CGRect(origin: .zero, size: size)); $0.addRect(shown) }
+                .fill(.black.opacity(0.4), style: FillStyle(eoFill: true))
+            // The line keeps the edge visible on a dark recording.
+            Path { path in
+                if crop.width < crop.height {
+                    for x in [shown.minX, shown.maxX] { path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: size.height)) }
+                } else {
+                    for y in [shown.minY, shown.maxY] { path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y)) }
+                }
+            }
+            .stroke(.white.opacity(0.7), lineWidth: 1)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 // MARK: - Thumbnails
 
-/// A strip of frames from a clip's source range.
+/// Frames from a clip's source range, each whole and in the recording's own shape: one picture, or a strip of them.
 struct ClipStrip: View {
     let clip: Clip
     let height: CGFloat
@@ -2121,24 +2659,43 @@ struct ClipStrip: View {
 
     var body: some View {
         GeometryReader { geometry in
-            HStack(spacing: 0) {
-                ForEach(images.indices, id: \.self) { i in
-                    Image(decorative: images[i], scale: 1).resizable().scaledToFill()
-                        .frame(width: geometry.size.width / CGFloat(max(1, images.count)), height: geometry.size.height)
-                        .clipped()
+            if maxFrames == 1 {
+                if let image = images.first {
+                    Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
                 }
+            } else {
+                strip(geometry.size)
             }
         }
         .background(.quaternary)
         .accessibilityHidden(true)
-        .task(id: "\(clip.id)-\(clip.first)-\(clip.end)") { await load() }
+        .task(id: "\(clip.id)-\(clip.first)-\(clip.end)-\(Int(height))") { await load() }
+    }
+
+    /// The strip is cut into parts, one for each moment. A part wider than its picture repeats it.
+    @ViewBuilder private func strip(_ size: CGSize) -> some View {
+        if let first = images.first, size.width > 0, size.height > 0 {
+            let tile = size.height * CGFloat(first.width) / CGFloat(max(1, first.height))
+            let parts = max(1, min(images.count, Int(size.width / tile)))
+            // Parts begin where a picture ends, so none is cut except by the clip's own end.
+            let edges = (0...parts).map { $0 == parts ? size.width : (size.width * CGFloat($0) / CGFloat(parts) / tile).rounded() * tile }
+            HStack(spacing: 0) {
+                ForEach(0..<parts, id: \.self) { i in
+                    let image = images[i * images.count / parts]
+                    Image(decorative: image, scale: CGFloat(image.height) / size.height).resizable(resizingMode: .tile)
+                        .frame(width: max(0, edges[i + 1] - edges[i]), height: size.height)
+                }
+            }
+        }
     }
 
     private func load() async {
         let source = AVURLAsset(url: clip.file)
         let generator = AVAssetImageGenerator(asset: source)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: height, height: height * 2)
+        // Two pixels a point, and room for a recording four times as wide as it's high.
+        generator.maximumSize = CGSize(width: height * 8, height: height * 2)
         generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 2)
         generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 2)
         guard let track = try? await source.loadTracks(withMediaType: .video).first,
@@ -2179,6 +2736,17 @@ struct DemoItCommands: Commands {
             WindowOpener.shared.closeWelcome = { dismiss(id: "welcome") }
         }()
         let model = EditorModel.shared
+        CommandGroup(after: .appInfo) { CheckForUpdatesButton() }
+        CommandGroup(replacing: .help) {
+            ForEach(FeedbackKind.allCases) { kind in
+                Button("\(kind.title)…") {
+                    FeedbackDraft.shared.kind = kind
+                    open(id: "feedback")
+                }
+            }
+            Divider()
+            Button("demo it Website") { NSWorkspace.shared.open(URL(string: "https://demoit.app")!) }
+        }
         CommandGroup(after: .appSettings) {
             Button("Set Up Permissions…") {
                 open(id: "welcome")
@@ -2188,6 +2756,7 @@ struct DemoItCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Project…") { open(id: "welcome") }
                 .keyboardShortcut("n")
+            ProjectCopyButton(model: model) { openWindow(id: "editor") }
             Button("Add Clip…") { model.addClip() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             Button("Record Narration…") { model.recordNarration() }
@@ -2255,6 +2824,8 @@ struct DemoItCommands: Commands {
             Button("Collapse or Expand Selected Track") { model.toggleCollapsed(model.track(of: model.selection)) }
                 .keyboardShortcut("c", modifiers: [.control, .option])
             Button("Show All Input Events") { model.showAllEvents() }
+            Divider()
+            VideoShapeMenu(model: model)
         }
         CommandMenu("Clip") {
             Button("Split at Playhead") { model.split() }.keyboardShortcut("b")
@@ -2306,6 +2877,10 @@ struct DemoItCommands: Commands {
             }
             .keyboardShortcut("k", modifiers: [.command, .option])
             .disabled(model.selectedLayer == nil)
+            Button("Select Next Overlay at Playhead") { model.selectNextOverlayHere() }
+                .keyboardShortcut("o", modifiers: [.command, .option])
+            Button("Move Playhead to Selected Overlay") { if case .layer(let id) = model.selection { model.goToOverlay(id) } }
+                .disabled(model.selectedLayer == nil)
             Button("Reset Crop") { if let i = model.selectedLayer { model.change { $0.layers[i].crop = .none } } }
                 .disabled(model.selectedLayer.map { model.edit.layers[$0].crop == .none } ?? true)
             Menu("Mask Shape") {
@@ -2355,7 +2930,7 @@ struct InputMarksView: View {
     let size: CGSize
 
     var body: some View {
-        let k = size.width / renderSize.width
+        let k = size.width / model.canvas.width
         let f = model.frame
         let live = model.inputMarks.filter { $0.first <= f && f < $0.end }
         ZStack(alignment: .topLeading) {
@@ -2369,7 +2944,7 @@ struct InputMarksView: View {
                             .position(x: mark.point.x * k, y: mark.point.y * k)
                     }
                 } else if let keys = mark.keys, let image = InputArt.keys(keys, style: mark.style) {
-                    let c = InputArt.keyCentre(mark.style, row: mark.row)
+                    let c = InputArt.keyCentre(mark.style, row: mark.row, canvas: model.edit.canvas)
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .frame(width: CGFloat(image.width) * k, height: CGFloat(image.height) * k)

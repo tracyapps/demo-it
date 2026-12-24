@@ -7,6 +7,9 @@ build/
 xcuserdata/
 *.xcuserstate
 
+# FFmpeg for the app, made by app/ffmpeg/build.sh
+app/ffmpeg/bin/
+
 # macOS
 .DS_Store
 
