@@ -255,13 +255,18 @@ struct VideoSettings: View {
                 Picker("Quality", selection: $quality) {
                     ForEach(CameraQuality.allCases) { Text($0.title).tag($0.rawValue) }
                 }
-                Toggle("Show a preview bubble while recording", isOn: $showBubble)
-                Text("The camera records to its own file beside each screen clip. The bubble is for you: it's left out of the screen recording.")
+                Toggle("Show the camera preview beside the capture bar", isOn: $showBubble)
+                    .onChange(of: showBubble) { _, on in
+                        let model = CaptureCoordinator.shared.model
+                        on ? model.showPreview() : model.refreshPreview()
+                    }
+                Text("The camera records to its own file beside each screen clip. The preview is for you: it's left out of the screen recording.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Presenter") {
                 Toggle("Remove the background automatically", isOn: $removeBackground)
-                    .help("Puts you over the screen recording, full frame, with Remove Background › Person")
+                    .onChange(of: removeBackground) { CaptureCoordinator.shared.model.refreshPreview() }
+                    .help("Puts you over the screen recording without your background, with Remove Background › Person")
                 Picker("Shape", selection: $shape) {
                     Text("Circle").tag(MaskShape.ellipse.rawValue)
                     Text("Rounded Rectangle").tag(MaskShape.roundedRectangle.rawValue)
@@ -270,12 +275,14 @@ struct VideoSettings: View {
                 Picker("Corner", selection: $corner) {
                     ForEach(PresenterStyle.Corner.allCases) { Text($0.title).tag($0.rawValue) }
                 }
-                .disabled(removeBackground)
                 LabeledContent("Size") {
-                    NumberField(label: "Presenter size", value: size, range: 10...60, showsLabel: false, unit: "percent of the width") { size = $0 }
+                    NumberField(label: "Presenter size", value: size, range: 10...60, showsLabel: false, unit: removeBackground ? "" : "percent of the video's short side") { size = $0 }
                         .frame(width: 60)
                 }
-                .disabled(removeBackground)
+                Text(removeBackground
+                     ? "Your whole camera picture shows, without its background, against the corner's edges. At size 28 it's 45% of the video's height; other sizes grow and shrink from there."
+                     : "Size is the percent of the video's short side.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Each camera take lands on an overlay row above its screen clip, in step with it, and moves when the clip moves. Change any of it in the editor.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

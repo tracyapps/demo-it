@@ -153,8 +153,8 @@ struct CaptionStyle: Codable, Equatable {
     }
 
     /// Where the block may sit, as shares of the frame.
-    var region: CGRect {
-        safeArea ? SafeArea.rect : CGRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+    func region(in canvas: VideoShape) -> CGRect {
+        safeArea ? SafeArea.rect(canvas) : SafeArea.margin
     }
 
     /// The same look, whichever preset it names.
@@ -169,8 +169,8 @@ struct CaptionStyle: Codable, Equatable {
 
 enum CaptionText {
     /// A clear full frame, for the gaps between captions in the export.
-    nonisolated static func clearFrame() -> Data {
-        let w = Int(renderSize.width), h = Int(renderSize.height)
+    nonisolated static func clearFrame(_ canvas: VideoShape) -> Data {
+        let w = canvas.width, h = canvas.height
         guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
@@ -519,8 +519,11 @@ struct CaptionStyleControls: View {
             .pickerStyle(.segmented)
             .accessibilityLabel("Caption position")
             .arrowsCycle(style.position, through: CaptionStyle.Position.allCases) { p in model.setCaptionStyle { $0.position = p } }
-            toggle("Keep inside the safe area", style.safeArea, help: "Keeps captions clear of where social apps draw their own buttons and text") {
-                $0.safeArea = $1
+            // Other shapes have the same margin either way.
+            if model.edit.canvas.isSocial {
+                toggle("Keep inside the safe area", style.safeArea, help: "Keeps captions clear of where social apps draw their own buttons and text") {
+                    $0.safeArea = $1
+                }
             }
             HStack(spacing: 8) {
                 NumberField(label: "Characters per line", value: Double(style.maxChars), range: 10...60, unit: "characters",

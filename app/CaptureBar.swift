@@ -170,6 +170,7 @@ struct CaptureHUD: View {
             BarGrip()
             switch model.phase {
             case .idle, .countdown: setup
+            case .finishing where model.savingSlowly: saving
             default: controls
             }
         }
@@ -305,6 +306,20 @@ struct CaptureHUD: View {
                 NSWorkspace.shared.open(movies)
             }
         }
+    }
+
+    // After Stop, if finishing the clips takes more than a moment.
+    @ViewBuilder private var saving: some View {
+        HUDDivider()
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text(CaptureModel.savingText).font(.system(size: 14, weight: .semibold))
+        }
+        .padding(.horizontal, 12)
+        .frame(height: HUDMetrics.control)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(CaptureModel.savingText)
+        .help("The editor opens when your clips are saved.")
     }
 
     // While recording or paused: timer, clip, new clip, sources, pause, stop.

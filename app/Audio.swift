@@ -365,15 +365,16 @@ private struct UncheckedTracks: @unchecked Sendable {
 // MARK: - Recorded sound sidecar
 
 /// Written beside each clip as `Clip 01.audio.json`: which sound sources were recorded, when the mic
-/// was muted, and the mic's level four times a second. The level lets the editor tell which of the
-/// file's audio tracks is the mic, so a mute never silences system audio.
+/// was muted, and which of the file's sound tracks is the mic, so a mute never silences system audio.
 struct RecordedSound: Codable {
     var mic: Bool
     var system: Bool
     /// [start, end] in seconds from the clip's start.
     var mutes: [[Double]]
-    /// [seconds, loudest sample 0–1] four times a second.
+    /// [seconds, loudest sample 0–1] four times a second. Older recordings only.
     var micLevels: [[Double]]
+    /// Which of the file's sound tracks is the mic. Nil in older recordings, where the levels tell.
+    var track: Int?
 
     /// Reads the sidecar, or the older `Clip 01.mute.json` (spans only).
     static func load(for clip: URL) -> RecordedSound? {
@@ -391,6 +392,7 @@ struct RecordedSound: Codable {
     /// Which audio track is the mic, from per-track peaks (30 per second). Nil means every track is.
     func micTrack(in tracks: [[Float]]) -> Int? {
         guard mic, system, tracks.count > 1 else { return nil }
+        if let track, tracks.indices.contains(track) { return track }
         guard micLevels.count >= 8 else { return 0 }
         func db(_ v: Double) -> Double { 20 * log10(max(0.0001, v)) }
         let logged = micLevels.map { db($0[1]) }

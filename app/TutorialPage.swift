@@ -16,6 +16,7 @@ struct TutorialContent {
     var title = ""
     var intro = ""
     var steps: [Step] = []
+    var shape = VideoShape.vertical
     /// The video's length in frames.
     var frames = 0
     var said: [Said] = []
@@ -39,6 +40,7 @@ extension EditorModel {
         page.title = pageTitle
         page.intro = edit.page.intro
         page.frames = edit.count
+        page.shape = edit.canvas
         let numbers = edit.stepNumbers
         page.steps = edit.orderedSteps.compactMap { step in
             numbers[step.id].map { .init(id: step.id, number: $0, title: step.title, instruction: step.instruction, alt: step.alt, start: step.start) }
@@ -101,7 +103,7 @@ enum TutorialHTML {
         if !page.intro.allSatisfy(\.isWhitespace) { out += "<p class=\"intro\">\(prose(page.intro))</p>\n" }
         out += "</header>\n"
         if let video {
-            out += "<div class=\"video\">\n<video controls playsinline preload=\"metadata\" width=\"1080\" height=\"1920\""
+            out += "<div class=\"video\">\n<video controls playsinline preload=\"metadata\" width=\"\(page.shape.width)\" height=\"\(page.shape.height)\""
             if let poster { out += " poster=\"\(poster)\"" }
             out += " aria-label=\"\(escape(page.title))\">\n<source src=\"\(video)\" type=\"video/mp4\">\n"
             if !page.captions.isEmpty {
@@ -110,11 +112,12 @@ enum TutorialHTML {
             if !page.steps.isEmpty { out += "<track kind=\"chapters\" src=\"chapters.vtt\" srclang=\"\(escape(page.lang))\" label=\"Steps\">\n" }
             out += "<a href=\"\(video)\">Download the video</a>\n</video>\n</div>\n"
         } else if let poster {
-            out += "<div class=\"video\"><img src=\"\(poster)\" width=\"1080\" height=\"1920\" alt=\"The video goes here when you export\"></div>\n"
+            out += "<div class=\"video\"><img src=\"\(poster)\" width=\"\(page.shape.width)\" height=\"\(page.shape.height)\" alt=\"The video goes here when you export\"></div>\n"
         }
         if !page.steps.isEmpty {
             // role="list" keeps it a list in VoiceOver, which drops lists styled without markers.
-            out += "<ol class=\"steps\" role=\"list\">\n"
+            let shape = page.shape.aspect > 1.15 ? " wide" : page.shape.isSocial ? "" : " square"
+            out += "<ol class=\"steps\(shape)\" role=\"list\">\n"
             for step in page.steps {
                 out += "<li id=\"step-\(step.number)\"\(video == nil ? " data-step=\"\(step.id.uuidString)\"" : "")>\n<div class=\"words\">\n"
                 out += "<h2><span class=\"number\"><span class=\"hidden\">Step </span>\(step.number)</span> \(escape(step.title))</h2>\n"
@@ -128,7 +131,7 @@ enum TutorialHTML {
                 }
                 out += "</div>\n"
                 if let source = image(step) {
-                    out += "<img src=\"\(source)\" width=\"1080\" height=\"1920\" alt=\"\(escape(alt(step)))\" loading=\"lazy\">\n"
+                    out += "<img src=\"\(source)\" width=\"\(page.shape.width)\" height=\"\(page.shape.height)\" alt=\"\(escape(alt(step)))\" loading=\"lazy\">\n"
                 }
                 out += "</li>\n"
             }
@@ -275,6 +278,10 @@ enum TutorialHTML {
       border-radius: 10px;
     }
 
+    /* The less tall the video, the more width its screenshots need to be read. */
+    .steps.square img { width: 15rem; }
+    .steps.wide img { width: 18rem; }
+
     .transcript { padding-top: 1.25rem; border-top: 1px solid var(--line); }
     .transcript summary { font-weight: 600; cursor: pointer; }
     .transcript h2 { margin-top: 1.25rem; font-size: 1rem; }
@@ -291,7 +298,14 @@ enum TutorialHTML {
 
     @media (max-width: 34rem) {
       .steps li { flex-direction: column; gap: 1rem; }
-      .steps img { width: min(100%, 16rem); margin-inline-start: 2.6rem; }
+      .steps img { width: min(100% - 2.6rem, 16rem); margin-inline-start: 2.6rem; }
+    }
+
+    /* Beside the words, these would squeeze them sooner. A wide screenshot takes the full width. */
+    @media (max-width: 44rem) {
+      .steps.square li, .steps.wide li { flex-direction: column; gap: 1rem; }
+      .steps.square img { width: min(100% - 2.6rem, 20rem); margin-inline-start: 2.6rem; }
+      .steps.wide img { width: 100%; margin-inline-start: 0; }
     }
 
     @media print {
@@ -553,7 +567,7 @@ extension EditorModel {
             if i == 0 { try data.write(to: work.appendingPathComponent("poster.jpg")) }
         }
         // Captions come as a file the reader controls, so they aren't drawn into this video as well.
-        let overlays = Render.overlays(for: texts) + (page.captionsAreSteps ? [] : Render.stepCaptions(edit))
+        let overlays = Render.overlays(for: texts, canvas: edit.canvas) + (page.captionsAreSteps ? [] : Render.stepCaptions(edit))
         let render = try await Render(edit: edit, muted: muted, silences: silences)
         try await render.export(to: work.appendingPathComponent("video.mp4"), overlays: overlays, inputs: marks)
 

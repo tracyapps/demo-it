@@ -9,6 +9,8 @@ import UniformTypeIdentifiers
 /// One source drawn into a composed frame: the main sequence, or an overlay clip.
 struct LayerSpec: @unchecked Sendable {
     let trackID: CMPersistentTrackID
+    /// The overlay clip it draws. Nil for the main row.
+    var id: UUID?
     /// Source pixels (top-left origin) to output pixels for the main row, or to the box's own pixels
     /// (top-left origin) for an overlay.
     let transform: CGAffineTransform
@@ -43,10 +45,13 @@ final class LayerInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     let requiredSourceTrackIDs: [NSValue]?
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     let layers: [LayerSpec]
+    /// Where to keep the cut-outs' shapes, for picking overlays in the preview. Nil when nobody will.
+    let cutouts: CutoutShapes?
 
-    init(timeRange: CMTimeRange, layers: [LayerSpec]) {
+    init(timeRange: CMTimeRange, layers: [LayerSpec], cutouts: CutoutShapes? = nil) {
         self.timeRange = timeRange
         self.layers = layers
+        self.cutouts = cutouts
         requiredSourceTrackIDs = layers.isEmpty ? nil : Array(Set(layers.map(\.trackID))).map { NSNumber(value: $0) }
     }
 }
@@ -85,12 +90,22 @@ final class LayerCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             let size = request.renderContext.size
             // Any other instruction (there shouldn't be one) draws black rather than failing the frame.
-            let layers = (request.videoCompositionInstruction as? LayerInstruction)?.layers ?? []
+            let instruction = request.videoCompositionInstruction as? LayerInstruction
+            let layers = instruction?.layers ?? []
             let time = request.compositionTime.seconds
-            let image = Self.compose(layers, size: size, time: time, engine: effects) { request.sourceFrame(byTrackID: $0) }
+            var cut: [(id: UUID, picture: CIImage, size: CGSize)] = []
+            let image = Self.compose(layers, size: size, time: time, engine: effects, cutout: { layer, picture in
+                if instruction?.cutouts != nil, let id = layer.id { cut.append((id, picture, layer.uprightSize)) }
+            }) { request.sourceFrame(byTrackID: $0) }
             context.render(image, to: output, bounds: CGRect(origin: .zero, size: size),
                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
             request.finish(withComposedVideoFrame: output)
+            // The frame is already on its way; this only reads where its cut-outs are solid.
+            if !cut.isEmpty {
+                var shapes: [UUID: CutoutShapes.Shape] = [:]
+                for item in cut { shapes[item.id] = CutoutShapes.read(item.picture, size: item.size, context: context) }
+                instruction?.cutouts?.put(shapes, frame: Int((time * Double(frameRate)).rounded()))
+            }
         }
     }
 
@@ -99,7 +114,8 @@ final class LayerCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// A source frame placed by `transform` (buffer pixels from the top left to target pixels from the top
     /// left), with its effects drawn first on the upright picture. Returned in Core Image's bottom-up space
     /// for a target `height` pixels tall.
-    static func source(_ buffer: CVPixelBuffer, layer: LayerSpec, height: CGFloat, engine: EffectEngine?) -> CIImage {
+    static func source(_ buffer: CVPixelBuffer, layer: LayerSpec, height: CGFloat, engine: EffectEngine?,
+                       cutout: ((LayerSpec, CIImage) -> Void)? = nil) -> CIImage {
         let flipOut = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height)
         guard !layer.effects.isEmpty, let engine, layer.uprightSize.width > 0 else {
             let flipIn = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: CGFloat(CVPixelBufferGetHeight(buffer)))
@@ -107,6 +123,7 @@ final class LayerCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         }
         let upright = engine.apply(layer.effects, to: EffectEngine.upright(buffer, upright: layer.upright, size: layer.uprightSize),
                                    key: layer.effectKey)
+        if layer.effects.cutsOut { cutout?(layer, upright) }
         // What's left of the placement once the picture is upright.
         let rest = layer.upright.inverted().concatenating(layer.transform)
         let flipUp = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: layer.uprightSize.height)
@@ -114,7 +131,7 @@ final class LayerCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     }
 
     static func compose(_ layers: [LayerSpec], size: CGSize, time: Double = 0, engine: EffectEngine? = nil,
-                        frame: (CMPersistentTrackID) -> CVPixelBuffer?) -> CIImage {
+                        cutout: ((LayerSpec, CIImage) -> Void)? = nil, frame: (CMPersistentTrackID) -> CVPixelBuffer?) -> CIImage {
         let full = CGRect(origin: .zero, size: size)
         var image = CIImage(color: .black).cropped(to: full)
         for layer in layers {
@@ -128,7 +145,7 @@ final class LayerCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             // Build the overlay in its own box, then turn it and put it in place. With the background
             // removed, the box stays see-through where the picture is.
             let local = CGRect(origin: .zero, size: box.size)
-            var tile = source(buffer, layer: layer, height: box.height, engine: engine).cropped(to: local)
+            var tile = source(buffer, layer: layer, height: box.height, engine: engine, cutout: cutout).cropped(to: local)
             if !layer.effects.cutsOut { tile = tile.composited(over: CIImage(color: .black).cropped(to: local)) }
             if let mask = layer.mask {
                 let blend = CIFilter.blendWithMask()
@@ -344,7 +361,8 @@ enum InputArt {
 
     /// Where a shortcut badge sits, centred on this point in output pixels.
     /// Badges showing at once stack: row 0 at the place, later rows up from the bottom, or down from the top and centre.
-    nonisolated static func keyCentre(_ style: InputStyle, row: Int = 0) -> CGPoint {
+    nonisolated static func keyCentre(_ style: InputStyle, row: Int = 0, canvas: VideoShape) -> CGPoint {
+        let renderSize = canvas.size
         let step = CGFloat(style.keySize) * 1.6 * CGFloat(row)
         switch style.keyPlace {
         case .bottom: return CGPoint(x: renderSize.width / 2, y: renderSize.height * 0.8 - step)

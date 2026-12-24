@@ -81,10 +81,10 @@ final class CaptureModel: NSObject, ObservableObject {
 
     @Published var phase: Phase = .idle
     @Published var area: CaptureArea {
-        didSet { defaults.set(area.rawValue, forKey: "capture.area"); region.isVisible = area == .region && isOpen && screenOn; updateOutline() }
+        didSet { defaults.set(area.rawValue, forKey: "capture.area"); region.isVisible = area == .region && isOpen && screenOn; updateOutline(); reshapePreview() }
     }
     @Published var preset: CapturePreset {
-        didSet { defaults.set(preset.rawValue, forKey: "capture.preset"); region.apply(preset: preset) }
+        didSet { defaults.set(preset.rawValue, forKey: "capture.preset"); region.apply(preset: preset); reshapePreview() }
     }
     @Published var countdownEnabled: Bool { didSet { defaults.set(countdownEnabled, forKey: "capture.countdown") } }
     @Published var showCursor: Bool { didSet { defaults.set(showCursor, forKey: "capture.cursor") } }
@@ -102,17 +102,20 @@ final class CaptureModel: NSObject, ObservableObject {
         didSet {
             defaults.set(cameraID, forKey: "capture.camera")
             if !cameraID.isEmpty { defaults.set(cameraID, forKey: "capture.cameraLast") }
+            // Turning the camera on, or choosing another, shows its preview even if the last one was closed.
+            if oldValue != cameraID { previewClosed = false }
             if isOpen && !isCapturing { startCamera() }
         }
     }
     let camera = CameraRecorder()
+    /// The preview was closed. It comes back when the camera is next turned on, or from the camera menu.
+    @Published private(set) var previewClosed = false
     /// With the screen off, the camera records a talking-head take from the editor's playhead.
     var cameraOnly: Bool { !screenOn && cameraName != nil }
     /// This recording records the camera, fixed when it starts.
     private var recordsCamera = false
     private var withoutCamera = false
     private var cameraTakes: [(file: URL, start: Int)] = []
-    private var cameraMark: CMTime = .invalid
     /// The bar records narration in the editor (mic only, no screen) rather than a screen clip.
     /// Records the screen. Off, the bar records the camera, mic and Mac's sound over the edit, from the
     /// playhead, with the editor playing silently (Record Camera…, Record Narration…).
@@ -165,7 +168,6 @@ final class CaptureModel: NSObject, ObservableObject {
     /// A small note about the mic's level, shown above the bar while recording.
     @Published var micNote: MicNote?
     private var muteSpans: [[Double]] = []
-    private var micLevels: [[Double]] = []
     /// What this recording captures, fixed when it starts.
     private var recordsMic = false, recordsSystem = false
     private var mutedSince: Double?
@@ -189,18 +191,31 @@ final class CaptureModel: NSObject, ObservableObject {
     let region = RegionOverlay()
     private(set) var isOpen = false
     private var stream: SCStream?
-    private var recording: SCRecordingOutput?
-    private var recordingDone: CheckedContinuation<Void, Never>?
+    /// Writes what the stream sends into a file for each clip.
+    private let recorder = ScreenRecorder()
+    /// The file of the clip being recorded now. Ended clips are only in `saves`.
+    private var recording: ClipWriter?
+    /// The picture's size in pixels, fixed when recording starts.
+    private var pictureSize = (width: 0, height: 0)
+    /// Every clip's file until it's finished. A clip ends while the next one is already recording.
+    private let saves = ClipSaves()
+    /// The same for the camera's files.
+    private let cameraSaves = ClipSaves()
+    /// The stream ended on its own, so there's nothing left to stop.
+    private var streamDied = false
+    /// Why the recording ended before Stop was pressed, to say in the editor.
+    private var endedEarly: String?
+    /// From Stop until the editor has been given what was recorded, a little longer than `.finishing`.
+    private(set) var isHandingOver = false
     private var clips: [URL] = []
     private var folder: URL?
     private var ticker: Timer?
-    private var windowWatch: Timer?
-    private var capturedWindows: Set<CGWindowID> = []
+    /// Saving is taking long enough after Stop to say so.
+    @Published private(set) var savingSlowly = false
     private var countdownTask: Task<Void, Never>?
     private var segmentStart: Date?
     private var banked: TimeInterval = 0
     private let input = InputLog()
-    private let sink = FrameSink()
 
     override init() {
         area = CaptureArea(rawValue: defaults.string(forKey: "capture.area") ?? "") ?? .region
@@ -214,7 +229,9 @@ final class CaptureModel: NSObject, ObservableObject {
         cameraID = defaults.string(forKey: "capture.camera") ?? ""
         super.init()
         camera.lost = { [weak self] in self?.cameraLost() }
-        sink.level = { [weak self] peak in Task { @MainActor in self?.meter.take(peak) } }
+        camera.failed = { [weak self] in self?.cameraFailed() }
+        recorder.level = { [weak self] peak in Task { @MainActor in self?.meter.take(peak) } }
+        recorder.failed = { [weak self] clip, error in self?.clipBroke(clip, error) }
         NotificationCenter.default.addObserver(forName: .demoItCaptureKeysChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if self?.isOpen == true { self?.registerHotKeys() } }
         }
@@ -248,34 +265,98 @@ final class CaptureModel: NSObject, ObservableObject {
     func toggleCamera() {
         guard !isCapturing else { return }
         if cameraName != nil { cameraID = ""; return }
+        previewClosed = false
         let last = defaults.string(forKey: "capture.cameraLast") ?? ""
         cameraID = AVCaptureDevice(uniqueID: last) != nil ? last : (AVCaptureDevice.default(for: .video)?.uniqueID ?? "")
         if cameraID.isEmpty { message = "No camera is connected." }
+        else if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined { allowCamera() }
     }
 
     func allowCamera() {
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .video) { ok in
-                Task { @MainActor [weak self] in if ok { self?.startCamera() } }
+                Task { @MainActor [weak self] in self?.startCamera() }
             }
         } else {
             Permissions.openSettings(.camera)
         }
     }
 
-    /// Runs the chosen camera for the bubble while the bar is open; it records only while recording.
+    /// Runs the chosen camera for the preview while the bar is open; it records only while recording.
     func startCamera() {
-        guard isOpen, cameraName != nil, Permissions.granted(.camera) else { stopCamera(); return }
+        guard isOpen, cameraName != nil, Permissions.granted(.camera) else {
+            camera.stop()
+            refreshPreview()
+            return
+        }
+        cameraProblem = nil
         do {
             if camera.deviceID != cameraID || !camera.running { try camera.start(deviceID: cameraID, quality: .current) }
-            if defaults.object(forKey: "camera.showBubble") as? Bool ?? true {
-                CameraBubble.shared.show(session: camera.session, recorder: camera)
-            } else {
-                CameraBubble.shared.hide()
-            }
         } catch {
-            message = error.localizedDescription
+            cameraProblem = error.localizedDescription
         }
+        refreshPreview()
+    }
+
+    /// Why the chosen camera couldn't start or stopped, for the preview to say.
+    private var cameraProblem: String?
+
+    /// The preview should be on screen: the camera is on, and the preview is neither closed nor off in Settings.
+    var previewWanted: Bool {
+        isOpen && !cameraID.isEmpty && !previewClosed && defaults.object(forKey: "camera.showBubble") as? Bool ?? true
+    }
+
+    /// Shows, updates or hides the preview to match the camera and the settings.
+    func refreshPreview() {
+        guard previewWanted else { CameraBubble.shared.hide(); return }
+        guard let name = cameraName else {
+            // A camera that isn't connected counts as off, unless it was just unplugged.
+            if let cameraProblem { CameraBubble.shared.show(problem: cameraProblem) } else { CameraBubble.shared.hide() }
+            return
+        }
+        guard Permissions.granted(.camera) else {
+            let new = AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined
+            CameraBubble.shared.show(problem: new ? "demo it needs your permission to use the camera." : "demo it isn’t allowed to use the camera. Turn it on in System Settings.",
+                                     button: new ? "Allow Camera…" : "Open Settings…")
+            return
+        }
+        if let cameraProblem { CameraBubble.shared.show(problem: cameraProblem); return }
+        CameraBubble.shared.show(recorder: camera, name: name, aspect: takeAspect)
+    }
+
+    /// The cutout preview has the video's shape, which depends on what will be recorded.
+    private func reshapePreview() {
+        if isOpen, !isCapturing, PresenterStyle.current.removeBackground, camera.running { refreshPreview() }
+    }
+
+    func showPreview() {
+        previewClosed = false
+        defaults.set(true, forKey: "camera.showBubble")
+        refreshPreview()
+    }
+
+    /// Hides the preview. The camera stays on and still records.
+    func closePreview() {
+        previewClosed = true
+        CameraBubble.shared.hide()
+        let words = "Camera preview hidden. The camera is still on. Show the preview again from the arrow beside the camera button."
+        message = words
+        AccessibilityNotification.Announcement(words).post()
+    }
+
+    func setPreviewSize(_ size: Double) {
+        defaults.set(size, forKey: "camera.bubbleSize")
+        objectWillChange.send()
+        refreshPreview()
+    }
+
+    /// The shape of the video the camera take will land in, width over height: the open project's, or the
+    /// one a new project will take from this recording.
+    private var takeAspect: CGFloat {
+        let edit = EditorModel.shared.edit
+        if narrating || !edit.hasNoContent { return edit.canvas.aspect }
+        let size = area == .region ? region.captureRect.size : chosenScreen.frame.size
+        return VideoShape.fitting(size).aspect
     }
 
     private func stopCamera() {
@@ -285,17 +366,38 @@ final class CaptureModel: NSObject, ObservableObject {
 
     /// The camera went away: what it recorded is kept, the screen carries on.
     private func cameraLost() {
-        CameraBubble.shared.hide()
-        guard recordsCamera else { return }
-        recordsCamera = false
-        message = "The camera disconnected. What it recorded so far is kept; the screen keeps recording."
-        Task { if let file = await camera.end() { self.keepCamera(file) } }
+        cameraProblem = "The camera disconnected. Connect it again, or choose another from the arrow beside the camera button."
+        refreshPreview()
+        if recordsCamera {
+            recordsCamera = false
+            message = "The camera disconnected. What it recorded so far is kept; the screen keeps recording."
+            endCamera()
+        }
+        // After its file has ended, so that turning the camera on again starts it afresh.
+        camera.stop()
     }
 
-    private func keepCamera(_ file: URL) {
-        guard let take = pendingCameraStart else { return }
-        cameraTakes.append((file, take))
+    /// The camera's file broke partway through a clip. The next clip gets a new file.
+    private func cameraFailed() {
+        guard phase == .recording || phase == .paused else { return }
+        let text = narrating ? "The camera stopped recording. Everything else is still being recorded."
+                             : "The camera stopped recording this clip. The screen is still being recorded."
+        message = text
+        AccessibilityNotification.Announcement(text).post()
+    }
+
+    /// Ends the camera's file at once; `cameraSaves` says when it's written. The next clip's file can begin
+    /// right after this: both go through the camera's queue in order.
+    private func endCamera() {
+        let start = narrating ? pendingCameraStart : nil
         pendingCameraStart = nil
+        let token = NSObject()
+        cameraSaves.begin(token)
+        camera.end { [weak self] file in
+            guard let self else { return }
+            if let file, let start { self.cameraTakes.append((file, start)) }
+            self.cameraSaves.settle(token)
+        }
     }
     private var pendingCameraStart: Int?
 
@@ -348,7 +450,7 @@ final class CaptureModel: NSObject, ObservableObject {
 
     /// Seconds into the clip being recorded, or nil when nothing is recording.
     private var clipTime: Double? {
-        guard phase == .recording, recording != nil || narrating, let segmentStart else { return nil }
+        guard phase == .recording, let segmentStart else { return nil }
         return Date().timeIntervalSince(segmentStart)
     }
 
@@ -366,10 +468,10 @@ final class CaptureModel: NSObject, ObservableObject {
     private func saveMuteSpans(for clip: URL, endingAt end: Double) {
         if let start = mutedSince, end > start { muteSpans.append([start, end]) }
         mutedSince = nil
-        defer { muteSpans = []; micLevels = [] }
+        defer { muteSpans = [] }
         guard recordsMic || recordsSystem else { return }
-        let sound = RecordedSound(mic: recordsMic, system: recordsSystem, mutes: muteSpans,
-                                  micLevels: recordsMic && recordsSystem ? micLevels : [])
+        // `ClipWriter` always puts the mic first.
+        let sound = RecordedSound(mic: recordsMic, system: recordsSystem, mutes: muteSpans, micLevels: [], track: recordsMic ? 0 : nil)
         guard let data = try? JSONEncoder().encode(sound) else { return }
         try? data.write(to: clip.deletingPathExtension().appendingPathExtension("audio.json"), options: .atomic)
     }
@@ -378,7 +480,6 @@ final class CaptureModel: NSObject, ObservableObject {
     private func watchLevel() {
         guard phase == .recording, recordsMic else { return }
         let (peak, clips) = meter.read()
-        if let t = clipTime { micLevels.append([(t * 100).rounded() / 100, Double(peak)]) }
         guard !micMuted, defaults.object(forKey: "capture.quietWarning") as? Bool ?? true else { quietFor = 0; return }
         // Very quiet: even the loudest moment stays below −40 dB for 8 seconds.
         if peak < 0.01 { quietFor += 0.25 } else { quietFor = 0 }
@@ -569,6 +670,7 @@ final class CaptureModel: NSObject, ObservableObject {
             takes = []
             cameraTakes = []
             systemTakes = []
+            resetSaves()
             clipCount = 0
             banked = 0
             let editor = EditorModel.shared
@@ -585,6 +687,8 @@ final class CaptureModel: NSObject, ObservableObject {
             micNote = micMuted ? .muted : nil
         } catch {
             narration.stop()
+            EditorModel.shared.player.pause()
+            EditorModel.shared.player.isMuted = false
             try? await stream?.stopCapture()
             stream = nil
             phase = .idle
@@ -592,11 +696,9 @@ final class CaptureModel: NSObject, ObservableObject {
         }
     }
 
-    /// The Mac's sound with the screen off: a stream of the display that keeps only its sound. The
-    /// picture is a tiny, once-a-second placeholder that the editor never shows.
+    /// The Mac's sound with the screen off: a stream of the display whose tiny, once-a-second picture is never written.
     private func startSystemAudio() async throws {
-        // All windows, on screen or not, so one that comes forward later isn't seen either.
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first else { throw CaptureError.noDisplay }
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let config = SCStreamConfiguration()
@@ -608,17 +710,21 @@ final class CaptureModel: NSObject, ObservableObject {
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 48_000
         config.channelCount = 2
-        // Every other app's sound, but none of their windows: macOS marks each window a stream can see
-        // (in macOS 26 the mark replaces its close, minimize and zoom buttons), and a sound-only stream
-        // has no reason to see any.
-        let others = content.applications.filter { $0.processID != ownPID }
-        let othersWindows = content.windows.filter { $0.owningApplication.map { $0.processID != ownPID } ?? true }
-        let filter = SCContentFilter(display: display, including: others, exceptingWindows: othersWindows)
+        // The whole display without demo it: the kind of filter that leaves other windows' buttons alone.
+        let ours = content.applications.filter { $0.processID == ownPID }
+        try await startStream(SCContentFilter(display: display, excludingApplications: ours, exceptingWindows: []), config)
+    }
+
+    /// Starts the one stream that every clip of this recording is written from.
+    private func startStream(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async throws {
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
-        try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
-        try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue)
-        try await stream.startCapture()
+        recorder.reset()
+        try stream.addStreamOutput(recorder, type: .screen, sampleHandlerQueue: recorder.queue)
+        if config.capturesAudio { try stream.addStreamOutput(recorder, type: .audio, sampleHandlerQueue: recorder.queue) }
+        if config.captureMicrophone { try stream.addStreamOutput(recorder, type: .microphone, sampleHandlerQueue: recorder.queue) }
         self.stream = stream
+        try await stream.startCapture()
+        recorder.follow(stream)
     }
 
     private func begin() async {
@@ -630,21 +736,15 @@ final class CaptureModel: NSObject, ObservableObject {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let (filter, config) = try makeFilter(content: content)
-            let stream = SCStream(filter: filter, configuration: config, delegate: self)
-            try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
-            // ScreenCaptureKit wants a receiver for each kind of sample it captures; the recording output
-            // writes the file either way. The microphone's samples also drive the level meter.
-            if config.capturesAudio { try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue) }
             recordsMic = config.captureMicrophone
             recordsSystem = config.capturesAudio
-            if config.captureMicrophone {
-                try stream.addStreamOutput(sink, type: .microphone, sampleHandlerQueue: sink.queue)
-                meter.stop()
-            }
-            self.stream = stream
-            try await stream.startCapture()
+            // From here the stream's own microphone samples drive the level meter.
+            if recordsMic { meter.stop() }
+            pictureSize = (config.width, config.height)
+            try await startStream(filter, config)
             folder = try makeSessionFolder()
             clips = []
+            resetSaves()
             clipCount = 0
             banked = 0
             try startClip()
@@ -654,8 +754,9 @@ final class CaptureModel: NSObject, ObservableObject {
             quietFor = 0
             heardAnything = false
             micNote = (micMuted && micName != nil && !withoutMic) ? .muted : nil
-            if area == .region { watchWindows() }
         } catch {
+            // The stream may be running even though the clip couldn't start.
+            try? await stream?.stopCapture()
             stream = nil
             phase = .idle
             report(error)
@@ -673,11 +774,9 @@ final class CaptureModel: NSObject, ObservableObject {
     /// Pausing ends the current clip. Resuming starts the next clip, so every pause is also a clip boundary.
     func pause() {
         guard phase == .recording else { return }
-        banked += segmentStart.map { Date().timeIntervalSince($0) } ?? 0
-        segmentStart = nil
+        endClip()
         phase = .paused
         if narrating { EditorModel.shared.player.pause() }
-        Task { await endClip() }
     }
 
     func resume() {
@@ -686,26 +785,63 @@ final class CaptureModel: NSObject, ObservableObject {
             if narrating { EditorModel.shared.player.play() }
             try startClip()
             phase = .recording
-        } catch { report(error) }
+        } catch {
+            if narrating { EditorModel.shared.player.pause() }
+            report(error)
+        }
     }
 
+    /// Ends this clip and starts the next at the same moment; the ended one is finished in the background.
     func clipBreak() {
-        guard phase == .recording else { return }
-        Task {
-            banked += segmentStart.map { Date().timeIntervalSince($0) } ?? 0
-            await endClip()
-            do { try startClip() } catch { report(error) }
+        // A second press right after the first would only make an empty clip.
+        guard phase == .recording, let segmentStart, Date().timeIntervalSince(segmentStart) >= 0.5 else { return }
+        // If the next clip can't start, this one carries on.
+        do { try startClip() } catch { report(error) }
+    }
+
+    /// The clip's file broke while it was being recorded (a full disk, say). The stream is fine, so a new clip
+    /// takes over, unless that one broke at once too.
+    private func clipBroke(_ clip: ClipWriter, _ error: Error?) {
+        guard phase == .recording, clip === recording, let segmentStart else { return }
+        let name = clip.url.deletingPathExtension().lastPathComponent
+        let why = error?.localizedDescription ?? ""
+        do {
+            guard Date().timeIntervalSince(segmentStart) > 2 else { throw error ?? CaptureError.cantWrite }
+            try startClip()
+            message = "\(name) stopped saving partway, so a new clip has started. \(why)"
+        } catch {
+            endClip()
+            phase = .paused
+            if narrating { EditorModel.shared.player.pause() }
+            message = "\(name) stopped saving, so recording is paused. Press Resume to try again. \(why)"
         }
+        if let message { AccessibilityNotification.Announcement(message).post() }
     }
 
     func stop() {
         guard phase == .recording || phase == .paused else { return }
+        endClip()
         phase = .finishing
+        isHandingOver = true
         ticker?.invalidate()
+        micNote = nil
+        if narrating { EditorModel.shared.player.pause() }
+        savingSlowly = false
+        let notice = Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, phase == .finishing else { return }
+            savingSlowly = true
+            AccessibilityNotification.Announcement(Self.savingText).post()
+        }
         Task {
-            await endClip()
-            try? await stream?.stopCapture()
+            defer { isHandingOver = false }
+            // The stream still owes the last clip its final moments, so it stops after every clip is finished.
+            if await !saves.wait(limit: 60) { NSLog("demo it: gave up waiting for a clip to save") }
+            _ = await cameraSaves.wait(limit: 30)
+            if !streamDied { try? await stream?.stopCapture() }
             stream = nil
+            recorder.reset()
+            notice.cancel()
             withoutCamera = false
             if narrating {
                 narration.stop()
@@ -713,8 +849,12 @@ final class CaptureModel: NSObject, ObservableObject {
                 editor.player.pause()
                 editor.player.isMuted = false
                 let made = takes
-                let filmed = cameraTakes
-                let heard = systemTakes
+                let filmed = cameraTakes.sorted { $0.start < $1.start }
+                var heard: [(file: URL, start: Int)] = []
+                var lost: [URL] = []
+                for take in systemTakes {
+                    if await ClipSaves.isReadable(take.file, .audio) { heard.append(take) } else { lost.append(take.file) }
+                }
                 takes = []
                 cameraTakes = []
                 systemTakes = []
@@ -725,19 +865,25 @@ final class CaptureModel: NSObject, ObservableObject {
                 await editor.addSounds(heard)
                 // The camera and its mic land linked, so they move together.
                 await editor.addCameraTakes(filmed, narration: made)
+                PendingClips.shared.put([], note: note(lost: lost))
                 // Opened from the welcome window, or the editor was hidden: show it with the new takes.
                 NotificationCenter.default.post(name: .demoItCaptureFinished, object: [URL]())
                 return
             }
-            let finished = clips
+            let made = clips
+            var finished: [URL] = [], lost: [URL] = []
+            for clip in made {
+                if await ClipSaves.isReadable(clip, .video) { finished.append(clip) } else { lost.append(clip) }
+            }
+            let words = note(lost: lost)
             phase = .idle
             elapsed = 0
             micNote = nil
             if isOpen { meter.start(deviceID: micID) }
-            windowWatch?.invalidate()
-            windowWatch = nil
-            close(recorded: !finished.isEmpty)
-            if !finished.isEmpty {
+            close(recorded: !made.isEmpty)
+            if !made.isEmpty {
+                // With no readable clip the editor still opens, to say what happened.
+                PendingClips.shared.put([], note: words)
                 NotificationCenter.default.post(name: .demoItCaptureFinished, object: finished)
                 NSApp.activate()
             }
@@ -746,56 +892,74 @@ final class CaptureModel: NSObject, ObservableObject {
 
     // MARK: Clips
 
+    static let savingText = "Saving your recording…"
+
+    private func resetSaves() {
+        saves.reset()
+        cameraSaves.reset()
+        streamDied = false
+        endedEarly = nil
+    }
+
+    /// What to say in the editor about a recording that didn't go to plan, or nil when it did.
+    private func note(lost: [URL]) -> String? {
+        var parts: [String] = []
+        if let endedEarly { parts.append("The recording ended early. \(endedEarly)") }
+        if !lost.isEmpty {
+            lost.forEach { NSLog("demo it: clip can't be read: %@", $0.path) }
+            let names = lost.map { $0.deletingPathExtension().lastPathComponent }.formatted(.list(type: .and))
+            let place = lost[0].deletingLastPathComponent().lastPathComponent
+            parts.append(lost.count == 1 ? "\(names) can’t be read. Its file is kept in “\(place)”."
+                                         : "\(names) can’t be read. Their files are kept in “\(place)”.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// Starts the next clip, and ends the one being recorded, if any, at the same moment. Everything that can fail
+    /// comes first, so when this throws, nothing has changed.
     private func startClip() throws {
+        guard let folder else { return }
+        let number = clipCount + 1
+        func file(_ name: String) -> URL { folder.appendingPathComponent(String(format: "%@ %02d.mov", name, number)) }
+        var writer: ClipWriter?
+        if !narrating {
+            writer = try ClipWriter(url: file("Clip"), size: pictureSize, mic: recordsMic, system: recordsSystem)
+        } else if recordsSystem {
+            writer = try ClipWriter(url: file("Computer Sound"), size: nil, mic: false, system: true)
+        }
+        var narrationTake: URL?
+        if narrating, recordsMic {
+            do { narrationTake = try narration.begin(folder.appendingPathComponent(String(format: "Narration %02d", number))) } catch {
+                writer?.discard()
+                throw error
+            }
+        }
+
+        if let writer { saves.begin(writer) }
+        let mark = recorder.cut(to: writer) { [weak self] clip in self?.saves.settle(clip) }
+        let now = Date()
+        closeSegment(at: now)
+        clipCount = number
+        recording = writer
+        segmentStart = now
+        muteSpans = []
+        mutedSince = micMuted ? 0 : nil
+
         if narrating {
-            guard let folder else { return }
-            clipCount += 1
             let at = narrationStart + Int((banked * Double(frameRate)).rounded())
             if recordsCamera {
                 pendingCameraStart = at
-                camera.begin(folder.appendingPathComponent(String(format: "Camera %02d.mov", clipCount)), at: CMClockGetTime(camera.clock))
+                camera.begin(file("Camera"), at: cameraTime(mark))
             }
-            if recordsMic {
-                let url = try narration.begin(folder.appendingPathComponent(String(format: "Narration %02d", clipCount)))
-                clips.append(url)
-                takes.append((url, at))
-            }
-            if recordsSystem, let stream {
-                let url = folder.appendingPathComponent(String(format: "Computer Sound %02d.mov", clipCount))
-                let configuration = SCRecordingOutputConfiguration()
-                configuration.outputURL = url
-                configuration.outputFileType = .mov
-                let output = SCRecordingOutput(configuration: configuration, delegate: self)
-                try stream.addRecordingOutput(output)
-                recording = output
-                systemTakes.append((url, at))
-            }
-            segmentStart = Date()
-            muteSpans = []
-            micLevels = []
-            mutedSince = micMuted ? 0 : nil
+            if let narrationTake { clips.append(narrationTake); takes.append((narrationTake, at)) }
+            if let writer { systemTakes.append((writer.url, at)) }
             return
         }
-        guard let stream, let folder else { return }
-        clipCount += 1
-        let url = folder.appendingPathComponent(String(format: "Clip %02d.mov", clipCount))
-        let configuration = SCRecordingOutputConfiguration()
-        configuration.outputURL = url
-        configuration.outputFileType = .mov
-        configuration.videoCodecType = .h264
-        let output = SCRecordingOutput(configuration: configuration, delegate: self)
-        if recordsCamera {
-            // Both start from this moment; the camera file notes how far after it its first frame came.
-            camera.begin(CameraTake.camera(for: url), at: CMClockGetTime(camera.clock))
-        }
-        try stream.addRecordingOutput(output)
-        recording = output
-        clips.append(url)
-        segmentStart = Date()
-        muteSpans = []
-        micLevels = []
-        mutedSince = micMuted ? 0 : nil
-        let keysAllowed = input.start(clip: url, region: area == .region ? region.captureRect : nil,
+        guard let writer else { return }
+        // The camera's file notes how long after this moment its first frame came.
+        if recordsCamera { camera.begin(CameraTake.camera(for: writer.url), at: cameraTime(mark)) }
+        clips.append(writer.url)
+        let keysAllowed = input.start(clip: writer.url, at: now, region: area == .region ? region.captureRect : nil,
                                       clicks: logClicks, shortcuts: logShortcuts && !withoutShortcuts)
         if keysAllowed { needsInputMonitoring = false }
         if logShortcuts && !withoutShortcuts && !keysAllowed && !needsInputMonitoring {
@@ -804,45 +968,38 @@ final class CaptureModel: NSObject, ObservableObject {
         }
     }
 
-    private func endClip() async {
-        if recordsCamera, let file = await camera.end(), narrating { keepCamera(file) }
-        if narrating {
-            if recordsMic {
-                narration.end()
-                if let take = clips.last {
-                    saveMuteSpans(for: take, endingAt: segmentStart.map { Date().timeIntervalSince($0) } ?? 0)
-                }
-            }
-            if let stream, let output = recording {
-                recording = nil
-                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                    recordingDone = done
-                    do { try stream.removeRecordingOutput(output) } catch {
-                        recordingDone = nil
-                        done.resume()
-                    }
-                }
-            }
-            return
-        }
-        guard let stream, let output = recording else { return }
-        input.finish()
-        if let clip = clips.last {
-            saveMuteSpans(for: clip, endingAt: segmentStart.map { Date().timeIntervalSince($0) } ?? 0)
-        }
+    /// A moment on the host's clock, on the camera's.
+    private func cameraTime(_ mark: CMTime) -> CMTime {
+        CMSyncConvertTime(mark, from: CMClockGetHostTimeClock(), to: camera.clock)
+    }
+
+    /// Ends the clip being recorded, without waiting for its files: `saves` and `cameraSaves` say when they're
+    /// written.
+    private func endClip() {
+        guard segmentStart != nil else { return }   // Paused: the clip has already ended.
+        recorder.cut(to: nil)
+        let now = Date()
+        if narrating { narration.end() }
+        closeSegment(at: now)
         recording = nil
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            recordingDone = done
-            do { try stream.removeRecordingOutput(output) } catch {
-                recordingDone = nil
-                done.resume()
-                report(error)
-            }
-        }
+    }
+
+    /// Ends the camera's file and writes everything kept beside the clip that ended at `now`.
+    private func closeSegment(at now: Date) {
+        guard let started = segmentStart else { return }
+        let seconds = now.timeIntervalSince(started)
+        if recordsCamera { endCamera() }
+        if !narrating { input.finish() }
+        if !narrating || recordsMic, let clip = clips.last { saveMuteSpans(for: clip, endingAt: seconds) }
+        banked += seconds
+        segmentStart = nil
     }
 
     // MARK: Filters
 
+    /// Whole Screen and Region leave out demo it as an app, which covers windows it opens later (the camera
+    /// preview, say). Of the filters tried in macOS 26, only those that leave things out keep other windows'
+    /// close, minimize and zoom buttons; one that lists windows, or a single window, puts the sharing icon there.
     private func makeFilter(content: SCShareableContent) throws -> (SCContentFilter, SCStreamConfiguration) {
         // Record the display the region is on, or for the other modes the one the capture bar is on.
         let screen = area == .display ? chosenScreen
@@ -856,8 +1013,7 @@ final class CaptureModel: NSObject, ObservableObject {
         let scale = screen.backingScaleFactor
         let config = SCStreamConfiguration()
         config.showsCursor = showCursor
-        // Sound goes into the same file as the picture, so they share one clock and stay in sync.
-        // The recording output keeps system audio and the microphone as separate audio tracks.
+        // Sound comes from the same stream as the picture, so they share one clock and stay in sync.
         config.capturesAudio = systemAudio
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 48_000
@@ -867,13 +1023,24 @@ final class CaptureModel: NSObject, ObservableObject {
             config.microphoneCaptureDeviceID = micID
         }
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-        config.queueDepth = 6
+        config.queueDepth = 8   // The most there is: the encoder and the next clip's first picture hold some.
+        // What the file holds, so nothing is converted on the way.
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+        config.colorSpaceName = CGColorSpace.itur_709
+        func setSize(_ size: CGSize) {
+            let full = (width: even(size.width * scale), height: even(size.height * scale))
+            let size = ClipWriter.fitting(width: full.width, height: full.height)
+            config.width = size.width
+            config.height = size.height
+            if size != full { config.scalesToFit = true }
+        }
+        let withoutUs = SCContentFilter(display: display, excludingApplications: ours, exceptingWindows: [])
 
         switch area {
         case .display:
-            config.width = even(CGFloat(display.width) * scale)
-            config.height = even(CGFloat(display.height) * scale)
-            return (SCContentFilter(display: display, excludingApplications: ours, exceptingWindows: []), config)
+            setSize(CGSize(width: display.width, height: display.height))
+            return (withoutUs, config)
         case .region:
             // Keep the rectangle on its own display.
             let rect = region.captureRect.intersection(screen.frame).integral
@@ -881,57 +1048,13 @@ final class CaptureModel: NSObject, ObservableObject {
             // ScreenCaptureKit wants the rectangle in the display's own points, measured from its top-left corner.
             config.sourceRect = CGRect(x: rect.minX - screen.frame.minX, y: screen.frame.maxY - rect.maxY,
                                        width: rect.width, height: rect.height)
-            config.width = even(rect.width * scale)
-            config.height = even(rect.height * scale)
-            return (regionFilter(display: display, content: content, rect: rect), config)
+            setSize(rect.size)
+            return (withoutUs, config)
         case .window:
             guard let window = frontWindow(in: content, excluding: ownPID) else { throw CaptureError.noWindow }
-            config.width = even(window.frame.width * scale)
-            config.height = even(window.frame.height * scale)
+            setSize(window.frame.size)
             return (SCContentFilter(desktopIndependentWindow: window), config)
         }
-    }
-
-    /// Captures only the windows that overlap the region, not the whole display. macOS marks every window a stream
-    /// captures (in macOS 26 the mark replaces the window's close, minimize and zoom buttons), so a display-wide
-    /// filter marked every window on the screen even though only the region was recorded.
-    private func regionFilter(display: SCDisplay, content: SCShareableContent, rect: CGRect) -> SCContentFilter {
-        let windows = regionWindows(content: content, rect: rect)
-        capturedWindows = Set(windows.map(\.windowID))
-        return SCContentFilter(display: display, including: windows)
-    }
-
-    /// On-screen windows of other apps whose frame overlaps the region, including the desktop picture.
-    private func regionWindows(content: SCShareableContent, rect: CGRect) -> [SCWindow] {
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        // SCWindow frames are in global display points measured from the top-left of the main display.
-        let top = NSScreen.screens.first?.frame.maxY ?? 0
-        let flipped = CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
-        return content.windows.filter { window in
-            window.isOnScreen && window.owningApplication?.processID != ownPID && window.frame.intersects(flipped)
-        }
-    }
-
-    /// Windows move and open while recording, so the region's window list is refreshed once a second.
-    private func watchWindows() {
-        windowWatch?.invalidate()
-        windowWatch = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.refreshRegionWindows() }
-        }
-    }
-
-    private func refreshRegionWindows() async {
-        guard let stream, area == .region, phase == .recording || phase == .paused,
-              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return }
-        let screen = region.screen ?? NSScreen.withMouse
-        let screenID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-        guard let display = content.displays.first(where: { $0.displayID == screenID }) ?? content.displays.first else { return }
-        let rect = region.captureRect.intersection(screen.frame).integral
-        let windows = regionWindows(content: content, rect: rect)
-        let ids = Set(windows.map(\.windowID))
-        guard ids != capturedWindows else { return }
-        capturedWindows = ids
-        try? await stream.updateContentFilter(SCContentFilter(display: display, including: windows))
     }
 
     /// The frontmost normal window that belongs to another app.
@@ -1001,47 +1124,94 @@ final class CaptureModel: NSObject, ObservableObject {
 }
 
 enum CaptureError: LocalizedError {
-    case noDisplay, noWindow, nothingToRecord
+    case noDisplay, noWindow, nothingToRecord, cantWrite
     var errorDescription: String? {
         switch self {
         case .nothingToRecord: "Turn on the camera, mic or computer sound to record."
+        case .cantWrite: "Can’t save the recording. Check that your disk isn’t full."
         case .noDisplay: "Can’t find a display to record."
         case .noWindow: "Click the window you want to record, then press Record."
         }
     }
 }
 
-extension CaptureModel: SCStreamDelegate, SCRecordingOutputDelegate {
+extension CaptureModel: SCStreamDelegate {
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Task { @MainActor in
-            self.report(error)
-            if self.isCapturing { self.stop() }
-        }
+        Task { @MainActor in self.streamStopped(stream, error) }
     }
 
-    nonisolated func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        Task { @MainActor in
-            self.recordingDone?.resume()
-            self.recordingDone = nil
+    private func streamStopped(_ stopped: SCStream, _ error: Error) {
+        guard stopped === stream else { NSLog("demo it: an old stream stopped: %@", error.localizedDescription); return }
+        report(error)
+        streamDied = true
+        // Stopping from macOS's own screen sharing menu is a choice, not a fault.
+        // After Stop, everything was already recorded, so it didn't end early.
+        if phase == .recording || phase == .paused, (error as? SCStreamError)?.code != .userStopped {
+            endedEarly = endedEarly ?? error.localizedDescription
         }
-    }
-
-    nonisolated func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
-        Task { @MainActor in
-            self.report(error)
-            self.recordingDone?.resume()
-            self.recordingDone = nil
-        }
+        stop()
     }
 }
 
-/// ScreenCaptureKit needs a screen output on the stream; the movie itself comes from SCRecordingOutput.
-final class FrameSink: NSObject, SCStreamOutput {
-    let queue = DispatchQueue(label: "demo it frame sink")
-    /// The microphone's loudest sample in each buffer, for the level meter.
-    nonisolated(unsafe) var level: (Float) -> Void = { _ in }
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        if type == .microphone { level(AudioLevel.peak(sampleBuffer)) }
+// MARK: - Clips being saved
+
+/// Follows each clip's file until it's finished. A clip can end while others are still being finished, so each is
+/// known by its own writer: settling one never touches another, a callback nobody is waiting for yet still counts,
+/// and one that comes twice does nothing.
+@MainActor
+final class ClipSaves {
+    /// `file` is held so its identity can't be reused by a later one.
+    private struct Save { let file: AnyObject; var settled = false }
+    private var saves: [ObjectIdentifier: Save] = [:]
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    func reset() { giveUp(); saves = [:] }
+
+    /// `file` started being written.
+    func begin(_ file: AnyObject) { saves[ObjectIdentifier(file)] = Save(file: file) }
+
+    /// It's finished, or never will be. Whether it can be read is checked on the file itself.
+    func settle(_ file: AnyObject) {
+        let id = ObjectIdentifier(file)
+        guard saves[id] != nil else { return }
+        saves[id]?.settled = true
+        wakeIfDone()
+    }
+
+    private func giveUp() {
+        for id in saves.keys { saves[id]?.settled = true }
+        wakeIfDone()
+    }
+
+    var isPending: Bool { saves.values.contains { !$0.settled } }
+
+    /// Returns when everything has settled (true), or after `limit` seconds (false).
+    func wait(limit: Double) async -> Bool {
+        guard isPending else { return true }
+        let id = UUID()
+        await withCheckedContinuation { waiter in
+            waiters[id] = waiter
+            Task {
+                try? await Task.sleep(for: .seconds(limit))
+                self.waiters.removeValue(forKey: id)?.resume()
+            }
+        }
+        return !isPending
+    }
+
+    private func wakeIfDone() {
+        guard !isPending else { return }
+        let ready = waiters.values
+        waiters = [:]
+        ready.forEach { $0.resume() }
+    }
+
+    /// The file opens and has something in it.
+    nonisolated static func isReadable(_ file: URL, _ kind: AVMediaType) async -> Bool {
+        let asset = AVURLAsset(url: file)
+        guard let tracks = try? await asset.loadTracks(withMediaType: kind), !tracks.isEmpty,
+              let duration = try? await asset.load(.duration) else { return false }
+        return duration.seconds.isFinite && duration.seconds > 0
     }
 }
 
@@ -1075,11 +1245,11 @@ final class InputLog {
     /// Starts logging. Returns false when shortcuts are wanted but macOS doesn't allow listening to keys yet
     /// (Input Monitoring); asking also adds demo it to that list in System Settings.
     @discardableResult
-    func start(clip: URL, region: CGRect?, clicks: Bool, shortcuts: Bool) -> Bool {
+    func start(clip: URL, at start: Date, region: CGRect?, clicks: Bool, shortcuts: Bool) -> Bool {
         finish()
         self.clip = clip
         self.region = region ?? NSScreen.main?.frame
-        start = Date()
+        self.start = start
         events = []
         if clicks, let m = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp], handler: { [weak self] event in
             let point = NSEvent.mouseLocation
@@ -1284,6 +1454,9 @@ final class CaptureCoordinator {
 
     var barOrigin: CGPoint { panel.frame.origin }
 
+    /// The bar as you see it, at the bottom of its larger clear panel.
+    var barFrame: CGRect { CGRect(x: panel.frame.midX - 330, y: panel.frame.minY + 8, width: 660, height: 76) }
+
     func moveBar(by delta: CGSize, from origin: CGPoint) {
         let target = CGPoint(x: origin.x + delta.width, y: origin.y + delta.height)
         let screen = RegionOverlay.screen(containing: CGRect(origin: CGPoint(x: target.x + panel.frame.width / 2, y: target.y + 40),
@@ -1291,6 +1464,7 @@ final class CaptureCoordinator {
         panel.setFrameOrigin(clamped(target, on: screen))
         let v = screen.visibleFrame
         defaults.set(NSStringFromPoint(CGPoint(x: panel.frame.minX - v.minX, y: panel.frame.minY - v.minY)), forKey: barKey(screen))
+        CameraBubble.shared.barMoved(to: screen)
     }
 
     func resetBar() {
@@ -1704,10 +1878,12 @@ struct RegionFrame: View {
             ZStack(alignment: .bottomLeading) {
                 RoundedRectangle(cornerRadius: 3).strokeBorder(.white, lineWidth: 1.5)
                     .shadow(color: .black.opacity(0.5), radius: 1)
-                // Caption safe area guide: a line only, so clicks inside the region still reach the app below.
-                Line().stroke(.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .frame(height: 1)
-                    .padding(.bottom, s.height * 0.26)
+                // Where social apps' captions begin, on tall video only. A line, so clicks inside the region still reach the app below.
+                if s.width < s.height * 0.7 {
+                    Line().stroke(.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        .frame(height: 1)
+                        .padding(.bottom, s.height * 0.26)
+                }
             }
             .frame(width: s.width, height: s.height)
             .allowsHitTesting(false)

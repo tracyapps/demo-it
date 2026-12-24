@@ -152,6 +152,7 @@ struct SettingsView: View {
 }
 
 struct GeneralSettings: View {
+    @ObservedObject private var editor = EditorModel.shared
     @AppStorage("autosave") private var autosave = true
 
     var body: some View {
@@ -159,6 +160,12 @@ struct GeneralSettings: View {
             Section {
                 Toggle("Autosave projects", isOn: $autosave)
                 Text("Saves a couple of seconds after each change, and when you switch apps or quit. A project you haven't saved yet goes to Movies › demo it, beside its recordings. ⌘S still saves, and undo still works after a save.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Timeline") {
+                Toggle("Snap to nearby edges while dragging", isOn: $editor.snapping)
+                Text("Clips and their edges stick to the playhead and other edges. Hold ⌘ while dragging to do the opposite.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -227,7 +234,7 @@ struct KeyboardSettings: View {
                 Spacer()
                 Button("Reset to Defaults") { keymap.reset(); CaptureKeys.shared.reset(); notice = ""; recording = nil }
             }
-            Text("Space plays, ← and → step a frame (⇧ for 10), and Delete removes the selection. These don't change.")
+            Text("Space plays, ← and → step a frame (⇧ for 10) or move what you last clicked in the preview, and Delete removes the selection. These don't change.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(16)

@@ -171,7 +171,7 @@ struct StepCard: View {
         let selected = model.selection == .chapter(step.id)
         let status = StepAltStatus(chapter: step)
         HStack(alignment: .top, spacing: 12) {
-            StepThumbnail(image: image).frame(width: 54, height: 96)
+            StepThumbnail(image: image, size: StepThumbnail.size(model.edit.canvas.aspect))
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     StepBadge(number: model.edit.stepNumbers[step.id], color: step.color).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 5 }
@@ -228,11 +228,24 @@ struct StepCard: View {
 
 struct StepThumbnail: View {
     let image: CGImage?
+    let size: CGSize
+
+    /// The video's shape, with the area of a 54 × 96 vertical picture, and no side longer than 96.
+    static func size(_ aspect: CGFloat) -> CGSize {
+        let width = min(96, 96 * aspect, (54 * 96 * aspect).squareRoot())
+        return CGSize(width: width.rounded(), height: (width / aspect).rounded())
+    }
+
     var body: some View {
         ZStack {
             Rectangle().fill(.quaternary)
-            if let image { Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFill() }
+            // Until it's redrawn after the video's shape changes, the old picture fills the new shape.
+            if let image {
+                Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFill()
+                    .frame(width: size.width, height: size.height)
+            }
         }
+        .frame(width: size.width, height: size.height)
         .clipShape(.rect(cornerRadius: 8))
         .accessibilityHidden(true)
     }
@@ -397,21 +410,35 @@ struct StepShot: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Screenshot").foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 5) {
-                    StepThumbnail(image: image).frame(width: 101, height: 180)
-                    Text("On the page").font(.system(size: 11)).foregroundStyle(.secondary)
+            let aspect = model.edit.canvas.aspect
+            if model.edit.canvas.isSocial {
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        StepThumbnail(image: image, size: CGSize(width: (180 * aspect).rounded(), height: 180))
+                        onPage
+                    }
+                    StepPlayer(model: model, range: range, height: 180)
                 }
-                StepPlayer(model: model, range: range, height: 180)
-            }
-            HStack {
-                Button("Use This Frame") { model.setStill(step.id, model.frame) }
-                    .disabled(model.frame < range.first || model.frame >= range.end)
-                    .help("Takes the screenshot from the playhead")
-                if step.still != nil {
-                    Button("Automatic") { model.setStill(step.id, nil) }.help("Takes it from the middle of the step")
+                HStack { buttons }
+            } else {
+                // Side by side, these would be too small to choose a frame from, so the video gets the full width.
+                StepPlayer(model: model, range: range, height: 240)
+                HStack(alignment: .top, spacing: 14) {
+                    StepThumbnail(image: image, size: CGSize(width: min(132, (110 * aspect).rounded()), height: min(110, (132 / aspect).rounded())))
+                    VStack(alignment: .leading, spacing: 8) { onPage; buttons }
                 }
             }
+        }
+    }
+
+    private var onPage: some View { Text("On the page").font(.system(size: 11)).foregroundStyle(.secondary) }
+
+    @ViewBuilder private var buttons: some View {
+        Button("Use This Frame") { model.setStill(step.id, model.frame) }
+            .disabled(model.frame < range.first || model.frame >= range.end)
+            .help("Takes the screenshot from the playhead")
+        if step.still != nil {
+            Button("Automatic") { model.setStill(step.id, nil) }.help("Takes it from the middle of the step")
         }
     }
 }
@@ -420,20 +447,28 @@ struct StepShot: View {
 struct StepPlayer: View {
     @ObservedObject var model: EditorModel
     let range: (first: Int, end: Int)
+    /// As high as this, or as wide as there's room for if that's less.
     let height: CGFloat
 
     var body: some View {
-        let size = CGSize(width: (height * 9 / 16).rounded(), height: height)
+        let full = CGSize(width: (height * model.edit.canvas.aspect).rounded(), height: height)
         VStack(alignment: .leading, spacing: 5) {
-            ZStack(alignment: .topLeading) {
-                Color.black
-                PlayerSurface(player: model.player)
-                if !model.hidden.contains(.input) { InputMarksView(model: model, size: size) }
-                if !model.hidden.contains(.text) {
-                    ForEach(model.edit.texts.filter { $0.first <= model.frame && model.frame < $0.end }) { TextOverlay(item: $0, size: size) }
+            Color.black
+                .aspectRatio(model.edit.canvas.aspect, contentMode: .fit)
+                .overlay {
+                    GeometryReader { geometry in
+                        let size = geometry.size
+                        ZStack(alignment: .topLeading) {
+                            PlayerSurface(player: model.player)
+                            if !model.hidden.contains(.input) { InputMarksView(model: model, size: size) }
+                            if !model.hidden.contains(.text) {
+                                ForEach(model.edit.texts.filter { $0.first <= model.frame && model.frame < $0.end }) { TextOverlay(item: $0, canvas: model.edit.canvas, size: size) }
+                            }
+                        }
+                        .frame(width: size.width, height: size.height)
+                    }
                 }
-            }
-            .frame(width: size.width, height: size.height)
+            .frame(maxWidth: full.width)
             .clipShape(.rect(cornerRadius: 8))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -448,7 +483,7 @@ struct StepPlayer: View {
                     .accessibilityLabel("Playhead")
                     .accessibilityValue(clock(frames: model.frame))
             }
-            .frame(minWidth: size.width, maxWidth: 190)
+            .frame(maxWidth: max(190, full.width))
             Text(clock(frames: model.frame)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).accessibilityHidden(true)
         }
     }

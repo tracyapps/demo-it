@@ -287,7 +287,6 @@ struct TimelineContent: View {
                 .offset(y: TimelinePanel.chapterRow)
             if !open(.zoom) { CollapsedTicks(spans: model.edit.zooms.map { ($0.first, $0.end) }, map: map).offset(y: y(.zoom)) } else { zoomItems }
             if !open(.text) { CollapsedTicks(spans: model.edit.texts.map { ($0.first, $0.end) }, map: map).offset(y: y(.text)) } else { textItems }
-            if !open(.caption) { CollapsedTicks(spans: model.edit.captions.map { ($0.first, $0.end) }, map: map).offset(y: y(.caption)) } else { captionItems }
             if !open(.input) { CollapsedTicks(spans: model.placedEvents.filter { !$0.hidden }.map { model.inputSpan($0) }, map: map).offset(y: y(.input)) }
             else { InputLane(model: model, map: map).offset(y: y(.input)) }
             if !open(.video) {
@@ -296,6 +295,7 @@ struct TimelineContent: View {
             } else { videoItems }
             if !open(.audio) { CollapsedTicks(spans: model.edit.sounds.map { ($0.start, $0.stop) }, map: map).offset(y: y(.audio)) }
             else { AudioLane(model: model, map: map).offset(y: y(.audio)) }
+            if !open(.caption) { CollapsedTicks(spans: model.edit.captions.map { ($0.first, $0.end) }, map: map).offset(y: y(.caption)) } else { captionItems }
             if let box = model.marquee {
                 Rectangle().fill(Color.accentColor.opacity(0.12))
                     .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 1))
@@ -308,7 +308,7 @@ struct TimelineContent: View {
             Playhead(frame: model.frame, map: map, height: TimelinePanel.contentHeight(lanes: lanes) - TimelinePanel.chapterRow)
             if let snap = model.snapFrame {
                 SnapLine(height: TimelinePanel.contentHeight(lanes: lanes) - TimelinePanel.chapterRow)
-                    .offset(x: map.x(snap) - 1, y: TimelinePanel.chapterRow)
+                    .offset(x: map.x(snap) - 8, y: TimelinePanel.chapterRow)
             }
         }
         .coordinateSpace(.named("timeline"))
@@ -395,7 +395,7 @@ struct TimelineContent: View {
 
     private func overlayItems(above main: CGFloat) -> some View {
         let rows = LayerClip.rows(model.edit.layers).row
-        let numbers = Dictionary(uniqueKeysWithValues: model.edit.layers.sorted { $0.start < $1.start }.enumerated().map { ($1.id, $0 + 1) })
+        let numbers = model.overlayNumbers
         return ForEach(model.edit.layers) { layer in
             let row = rows[layer.id] ?? 0
             let kind = layer.isFullFrame ? "Cutaway" : "Inset"
@@ -403,7 +403,7 @@ struct TimelineContent: View {
                        first: layer.start, end: layer.stop, title: "Overlay \(numbers[layer.id] ?? 1)", detail: kind,
                        trailing: layer.file.deletingPathExtension().lastPathComponent,
                        style: .raised, symbol: layer.isFullFrame ? "rectangle.fill.on.rectangle.fill" : "pip",
-                       spoken: "Overlay clip \(numbers[layer.id] ?? 1), row \(row + 2), \(kind.lowercased())"
+                       spoken: "Overlay \(numbers[layer.id] ?? 1), row \(row + 2), \(kind.lowercased())"
                            + (layer.effects.isEmpty ? "" : layer.effectsBypassed ? ", effects bypassed" : ", with effects")
                            + (layer.linkedClip == nil ? "" : ", linked to its screen clip"),
                        layerRow: row, linked: model.edit.sounds.contains { $0.linkedLayer == layer.id })
@@ -767,9 +767,8 @@ struct RangeBlock: View {
             guard let (a, b) = dragStart else { return }
             let df = Int((value.translation.width / max(0.01, map.pixelsPerFrame)).rounded())
             // Edges snap to nearby edit points; hold ⌘ to place freely (or, with snapping off, to snap).
-            let snapping = model.snapping != NSEvent.modifierFlags.contains(.command)
-            let targets = snapping ? model.snapTargets(excluding: selection) : []
-            let reach = max(1, Int((8 / max(0.01, map.pixelsPerFrame)).rounded(.up)))
+            let targets = model.snapsNow ? model.snapTargets(excluding: selection, moving: mode == .move) : []
+            let reach = map.snapReach
             var snapped: Int?
             switch mode {
             case .move:
@@ -823,6 +822,8 @@ struct ClipBlock: View {
     @State private var dragX: CGFloat = 0
     @State private var dragY: CGFloat = 0
     @State private var trimStart: Clip?
+    /// What the trimmed edge can snap to, from when the drag began.
+    @State private var trimTargets: [Int] = []
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
@@ -887,20 +888,33 @@ struct ClipBlock: View {
         .help(model.tool == .blade ? "Click to split here" : "Drag to reorder, drag up to put it on an overlay row, drag an edge to trim")
     }
 
+    /// Where a clip dragged up starts when one of its edges is near an edit point, and that point.
+    private func liftSnap(_ value: DragGesture.Value) -> (start: Int, frame: Int)? {
+        guard model.snapsNow else { return nil }
+        let at = max(0, start + Int((value.translation.width / max(0.01, map.pixelsPerFrame)).rounded()))
+        guard let hit = EditorModel.snap([at, at + clip.count], to: model.snapTargets(forClip: clip.id) + [start], reach: map.snapReach),
+              at + hit.shift >= 0 else { return nil }
+        return (at + hit.shift, hit.frame)
+    }
+
     private var reorder: some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named("timeline")).onChanged { value in
             guard model.tool == .select, !model.locked.contains(.video) else { return }
             model.selection = .clip(clip.id)
             dragX = value.translation.width
             dragY = min(0, value.translation.height)
+            // On its way to an overlay row, where it can start anywhere, it snaps like an overlay.
+            let hit = value.translation.height < -TimelinePanel.row * 0.6 ? liftSnap(value) : nil
+            if let hit { dragX = map.x(hit.start) - map.x(start) }
+            if model.snapFrame != hit?.frame { model.snapFrame = hit?.frame }
         }.onEnded { value in
-            defer { dragX = 0; dragY = 0 }
+            defer { dragX = 0; dragY = 0; model.snapFrame = nil }
             guard model.tool == .select, !model.locked.contains(.video) else { return }
             // Dragged up: onto an overlay row, where it plays over the main clips.
             if value.translation.height < -TimelinePanel.row * 0.6 {
                 let df = Int((value.translation.width / max(0.01, map.pixelsPerFrame)).rounded())
                 let rows = Int((-value.translation.height / TimelinePanel.row).rounded()) - 1
-                model.moveClipToOverlay(clip.id, start: max(0, start + df), row: max(0, rows))
+                model.moveClipToOverlay(clip.id, start: liftSnap(value)?.start ?? max(0, start + df), row: max(0, rows))
                 return
             }
             let center = map.x(start + clip.count / 2) + value.translation.width
@@ -920,15 +934,27 @@ struct ClipBlock: View {
             .pointerStyle(.frameResize(position: leading ? .leading : .trailing))
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("timeline")).onChanged { value in
                 guard !model.locked.contains(.video), let i = model.edit.clips.firstIndex(where: { $0.id == clip.id }) else { return }
-                if trimStart == nil { trimStart = clip; model.checkpoint(); model.selection = .clip(clip.id) }
+                if trimStart == nil { trimStart = clip; model.checkpoint(); model.selection = .clip(clip.id)
+                    trimTargets = model.snapTargets(forClip: clip.id)
+                }
                 guard let original = trimStart else { return }
-                let df = Int((value.translation.width / max(0.01, map.pixelsPerFrame)).rounded())
+                var df = Int((value.translation.width / max(0.01, map.pixelsPerFrame)).rounded())
+                // The edge under the pointer snaps to edit points; hold ⌘ to place freely (or, with snapping off in Settings, to snap).
+                let edge = leading ? start : start + original.count
+                let targets = model.snapsNow ? trimTargets.filter { $0 != edge } : []
+                let hit = EditorModel.snap([edge + df], to: targets, reach: map.snapReach)
+                if let hit { df += hit.shift }
                 if leading {
                     model.edit.clips[i].first = max(0, min(original.end - 1, original.first + df))
                 } else {
                     model.edit.clips[i].end = max(original.first + 1, min(model.sourceLength(original), original.end + df))
                 }
-            }.onEnded { _ in trimStart = nil })
+                // Only when it got there: the source can run out first.
+                let now = model.edit.clips[i]
+                let reached = leading ? now.first == original.first + df : now.end == original.end + df
+                let line = reached ? hit?.frame : nil
+                if model.snapFrame != line { model.snapFrame = line }
+            }.onEnded { _ in trimStart = nil; model.snapFrame = nil })
     }
 }
 
@@ -1024,21 +1050,11 @@ struct ToolRow: View {
             .glassEffect(.regular, in: .capsule)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Edit tools")
-            HStack(spacing: 2) {
-                Button { model.snapping.toggle() } label: {
-                    RowIcon(symbol: "arrow.right.and.line.vertical.and.arrow.left", on: model.snapping)
-                }
-                .accessibilityLabel("Snapping")
-                .accessibilityValue(model.snapping ? "on" : "off")
-                .accessibilityAddTraits(.isToggle)
-                .help(model.snapping ? "Snapping is on: dragged edges stick to nearby edit points. Hold ⌘ to place freely."
-                                     : "Snapping is off. Hold ⌘ while dragging to snap.")
-                Button { model.deleteSelection() } label: { RowIcon(symbol: "trash") }
-                    .disabled(model.selection == nil)
-                    .accessibilityLabel("Delete selection")
-                    .help("Delete the selection, ⌫")
-            }
-            .buttonStyle(.plain)
+            Button { model.deleteSelection() } label: { RowIcon(symbol: "trash") }
+                .buttonStyle(.plain)
+                .disabled(model.selection == nil)
+                .accessibilityLabel("Delete selection")
+                .help("Delete the selection, ⌫")
         }
     }
 
@@ -1072,19 +1088,14 @@ struct ToolRow: View {
     }
 }
 
-/// An icon in the tool row, with a target larger than the icon. A toggle that's on is green, with a line under it.
+/// An icon in the tool row, with a target larger than the icon.
 struct RowIcon: View {
     let symbol: String
-    var on: Bool? = nil
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         Image(systemName: symbol).font(.system(size: 14, weight: .medium))
-            .foregroundStyle(on == true ? AnyShapeStyle(Brand.live) : on == false ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             .frame(width: 32, height: 32)
-            .overlay(alignment: .bottom) {
-                if on == true { Capsule().fill(Brand.live).frame(width: 14, height: 2) }
-            }
             .opacity(enabled ? 1 : 0.35)
             .contentShape(.rect)
     }
@@ -1322,7 +1333,8 @@ struct ItemMenu: View {
                 Button(layer.audio.muted ? "Unmute Audio" : "Mute Audio") { model.setLayerAudio(id) { $0.muted.toggle() } }
             }
             Button("Split Here") { model.splitItem(selection, at: model.hereFrame) }
-            Button("Crop in Preview") { model.toggleCrop(id) }
+            Button(model.croppingLayer == id ? "Finish Cropping" : "Crop in Preview") { model.toggleCrop(id) }
+            Button("Move Playhead to Overlay") { model.selection = selection; model.goToOverlay(id) }
             Button("Reset Crop") { if let i = model.edit.layers.firstIndex(where: { $0.id == id }) { model.change { $0.layers[i].crop = .none } } }
             Menu("Mask Shape") {
                 ForEach(MaskShape.allCases) { shape in
@@ -1435,7 +1447,15 @@ struct ChapterMenu: View {
 struct SnapLine: View {
     let height: CGFloat
     var body: some View {
-        Rectangle().fill(Color.yellow).frame(width: 2, height: height)
+        // The green of what's active, beside dark and light lines so it shows on any item and over the playhead.
+        ZStack(alignment: .top) {
+            Rectangle().fill(.black).frame(width: 7)
+            Rectangle().fill(.white).frame(width: 5)
+            Rectangle().fill(Brand.live).frame(width: 3)
+            RoundedRectangle(cornerRadius: 2).fill(Brand.live).stroke(.white, lineWidth: 1).frame(width: 11, height: 11)
+                .rotationEffect(.degrees(45)).offset(y: 3)
+        }
+        .frame(width: 16, height: height)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

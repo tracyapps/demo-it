@@ -179,6 +179,7 @@ enum Transcriber {
         if let sound = RecordedSound.load(for: file) {
             if sound.mic {
                 guard sound.system, tracks.count > 1 else { return .track(0) }
+                if let track = sound.track, tracks.indices.contains(track) { return .track(track) }
                 let peaks = await Waveform.trackPeaks(file)
                 return .track(sound.micTrack(in: peaks) ?? 0)
             }
