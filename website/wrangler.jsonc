@@ -30,7 +30,7 @@
 
   // Accounts, profiles and the words of each tutorial.
   "d1_databases": [
-    { "binding": "DB", "database_name": "demoit", "database_id": "PASTE-THE-DATABASE-ID-HERE" }
+    { "binding": "DB", "database_name": "demoit", "database_id": "6d2bd30f-d4ff-46fc-bf01-afe1fd9ea6f0" }
   ],
   // Videos and pictures.
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "demoit-files" }],
