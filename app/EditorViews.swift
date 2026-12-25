@@ -3039,7 +3039,7 @@ struct InputMarksView: View {
     var body: some View {
         let k = size.width / model.canvas.width
         let f = model.frame
-        let live = model.inputMarks.filter { $0.first <= f && f < $0.end }
+        let live = model.inputMarks(without: model.framingZoom).filter { $0.first <= f && f < $0.end }
         ZStack(alignment: .topLeading) {
             ForEach(live) { mark in
                 if mark.click {
@@ -3048,7 +3048,7 @@ struct InputMarksView: View {
                         Image(decorative: image, scale: 1)
                             .resizable()
                             .frame(width: CGFloat(image.width) * k, height: CGFloat(image.height) * k)
-                            .position(x: mark.point.x * k, y: mark.point.y * k)
+                            .position(x: mark.point(at: f).x * k, y: mark.point(at: f).y * k)
                     }
                 } else if let keys = mark.keys, let image = InputArt.keys(keys, style: mark.style) {
                     let c = InputArt.keyCentre(mark.style, row: mark.row, canvas: model.edit.canvas)

@@ -880,7 +880,11 @@ final class EditorModel: ObservableObject {
 
     /// The clicks and shortcuts the video shows, where and when. The preview and the export both draw these.
     /// Badges that show at the same time stack rather than replace each other.
-    var inputMarks: [InputMark] {
+    var inputMarks: [InputMark] { inputMarks(without: nil) }
+
+    /// - Parameter framing: a zoom to leave out, as the preview does while its framing is redrawn.
+    func inputMarks(without framing: UUID?) -> [InputMark] {
+        let zooms = edit.zooms.filter { $0.id != framing }
         let placed = placedEvents.filter { !$0.hidden }.map { ($0, inputSpan($0)) }.sorted { $0.1.first < $1.1.first }
         var marks: [InputMark] = []
         var badges: [InputMark] = []
@@ -891,17 +895,15 @@ final class EditorModel: ObservableObject {
             style.keySize *= edit.canvas.unit
             if item.click {
                 guard let x = item.event.x, let y = item.event.y, let size = sourceSize(item.file) else { continue }
-                let zoom = edit.zooms.last { $0.first <= span.first && span.first < $0.end }
                 let ripple = item.event.modifiers == nil ? span.end : span.first + max(1, style.clickFrames)
-                marks.append(InputMark(key: item.key, first: span.first, end: ripple, click: true,
-                                       keys: nil, point: Render.outputPoint(source: size, x: x, y: y, placement: placement(of: item.clip),
-                                                                   zoom: zoom, canvas: edit.canvas), style: style))
+                marks.append(InputMark(key: item.key, first: span.first, end: ripple, click: true, keys: nil,
+                                       path: clickPath(item, x: x, y: y, source: size, first: span.first, end: ripple, zooms: zooms), style: style))
                 guard let mods = item.event.modifiers else { continue }
                 badges.append(InputMark(key: item.key + "#keys", first: span.first, end: span.end, click: false,
-                                        keys: mods + (item.event.drag == true ? " Drag" : " Click"), point: .zero, style: style))
+                                        keys: mods + (item.event.drag == true ? " Drag" : " Click"), style: style))
             } else {
                 badges.append(InputMark(key: item.key, first: span.first, end: span.end, click: false,
-                                        keys: item.event.keys, point: .zero, style: style))
+                                        keys: item.event.keys, style: style))
             }
         }
         // Each badge takes the lowest row free for its whole time on screen.
@@ -912,6 +914,27 @@ final class EditorModel: ObservableObject {
             marks.append(badge)
         }
         return marks
+    }
+
+    /// Where a click's spot is on the video from `first` up to `end`. It stays on what was clicked while zooms and
+    /// the recording's place change under it. Once the video cuts to another recording the spot is gone, so the
+    /// mark finishes where it was.
+    private func clickPath(_ item: PlacedEvent, x: Double, y: Double, source: CGSize, first: Int, end: Int, zooms: [Zoom]) -> [InputMark.Stop] {
+        var shown: [(first: Int, end: Int, clip: Clip)] = []
+        var start = 0
+        for clip in edit.clips { shown.append((start, start + clip.count, clip)); start += clip.count }
+        let edges = Set(shown.map(\.first) + zooms.flatMap { [$0.first, $0.end] }).filter { $0 > first && $0 < end }
+        var path: [InputMark.Stop] = []
+        for frame in [first] + edges.sorted() {
+            let here = shown.first { $0.first <= frame && frame < $0.end }?.clip
+            // Nudged off its own recording, it starts where that recording has it.
+            guard here?.file == item.file || path.isEmpty else { continue }
+            let clip = here.flatMap { $0.file == item.file ? $0 : nil } ?? item.clip
+            let point = Render.outputPoint(source: source, x: x, y: y, placement: placement(of: clip),
+                                           zoom: zooms.last { $0.first <= frame && frame < $0.end }, canvas: edit.canvas)
+            if point != path.last?.point { path.append(InputMark.Stop(frame: frame, point: point)) }
+        }
+        return path
     }
 
     /// Changes how one click or shortcut looks, or every one when it isn't styled on its own.

@@ -154,11 +154,32 @@ struct InputMark: Identifiable, Sendable {
     let end: Int
     let click: Bool
     let keys: String?
-    /// Clicks: output pixels from the top left.
-    let point: CGPoint
+    /// Clicks: where the clicked spot is on the video, in output pixels from the top left, and the edit frame it
+    /// gets there. It moves when a zoom starts, changes or ends, or the recording is placed differently.
+    var path: [Stop] = []
     let style: InputStyle
     /// Badges that show at the same time stack: 0 sits at the badge position, each next one further in.
     var row: Int = 0
+
+    struct Stop: Equatable, Sendable {
+        let frame: Int
+        let point: CGPoint
+    }
+
+    /// Where a click is drawn on an edit frame.
+    nonisolated func point(at frame: Int) -> CGPoint { (path.last { $0.frame <= frame } ?? path.first)?.point ?? .zero }
+
+    /// FFmpeg's `x` or `y` for an overlay `side` pixels square centred on the click. It goes by time, half a frame
+    /// early to be safe from rounding: FFmpeg has already counted the frame when it works these out, so `n` is one ahead.
+    nonisolated func position(_ axis: KeyPath<CGPoint, CGFloat>, side: Int) -> String {
+        let values = path.map { Int(($0.point[keyPath: axis] - CGFloat(side) / 2).rounded()) }
+        guard var text = values.last.map(String.init) else { return "0" }
+        for i in values.indices.dropLast().reversed() {
+            let from = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), (Double(path[i + 1].frame) - 0.5) / Double(frameRate))
+            text = "if(lt(t,\(from)),\(values[i]),\(text))"
+        }
+        return "'\(text)'"
+    }
 }
 
 /// A click or shortcut moved or lengthened in the edit. The recording isn't changed.
@@ -1037,7 +1058,8 @@ struct Render {
         }
 
         // One instruction per stretch where nothing changes: split at clip, zoom and overlay edges.
-        var cuts = Set([0, total] + spans.map(\.first) + edit.zooms.flatMap { [$0.first, $0.end] }
+        // The end of the last main clip counts too: an overlay or sound can play on after it.
+        var cuts = Set([0, total] + spans.flatMap { [$0.first, $0.end] } + edit.zooms.flatMap { [$0.first, $0.end] }
                        + edit.layers.flatMap { [$0.start, $0.stop] })
         cuts = cuts.filter { $0 >= 0 && $0 <= total }
         let ordered = LayerClip.drawOrder(edit.layers)
@@ -1377,7 +1399,7 @@ struct Render {
                     inputs += ["-framerate", String(frameRate), "-i", "click-\(index)-%03d.png"]
                     let start = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(mark.first) / Double(frameRate))
                     graph.append("[\(input):v]setpts=PTS-STARTPTS+\(start)/TB[c\(input)]")
-                    graph.append("[\(last)][c\(input)]overlay=x=\(Int((mark.point.x - CGFloat(side) / 2).rounded())):y=\(Int((mark.point.y - CGFloat(side) / 2).rounded())):eof_action=pass[v\(input)]")
+                    graph.append("[\(last)][c\(input)]overlay=x=\(mark.position(\.x, side: side)):y=\(mark.position(\.y, side: side)):eof_action=pass[v\(input)]")
                     last = "v\(input)"
                 } else if let keys = mark.keys, let image = InputArt.keys(keys, style: mark.style) {
                     let centre = InputArt.keyCentre(mark.style, row: mark.row, canvas: canvas)

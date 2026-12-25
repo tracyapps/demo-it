@@ -201,7 +201,7 @@ final class EditFrames {
         for mark in marks where mark.first <= frame && frame < mark.end {
             if mark.click {
                 let progress = CGFloat(frame - mark.first) / CGFloat(max(1, mark.end - mark.first))
-                if let image = InputArt.click(mark.style, progress: progress) { draw(image, centre: mark.point) }
+                if let image = InputArt.click(mark.style, progress: progress) { draw(image, centre: mark.point(at: frame)) }
             } else if let keys = mark.keys, let image = InputArt.keys(keys, style: mark.style) {
                 draw(image, centre: InputArt.keyCentre(mark.style, row: mark.row, canvas: edit.canvas))
             }
