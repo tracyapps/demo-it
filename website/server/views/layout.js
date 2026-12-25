@@ -44,6 +44,7 @@ export function page({ title, description, body, account, current, site = '', he
   <footer class="site-footer">
     <div class="wrap">
       <ul class="site-nav" role="list">
+        <li><a href="${site}/roadmap">Roadmap</a></li>
         <li><a href="${site}/privacy">Privacy</a></li>
         <li><a href="${site}/terms">Terms</a></li>
         <li><a href="${site}/report">Report a page</a></li>
@@ -70,9 +71,9 @@ export const message = ({ heading, text, link, site, account }) => page({
  * What needs fixing, at the top of a form, with a link to each field. The page opens with the
  * keyboard and screen reader already here. `errors` is { fieldName: 'What to do' }.
  */
-export const errorList = (errors) => errors && Object.keys(errors).length > 0 && html`
+export const errorList = (errors, heading = 'That didn’t save yet') => errors && Object.keys(errors).length > 0 && html`
   <div class="notice notice--error" role="alert" tabindex="-1" autofocus>
-    <h2>That didn’t save yet</h2>
+    <h2>${heading}</h2>
     <ul>${Object.entries(errors).map(([name, text]) => html`<li>${name === 'form' ? text : html`<a href="#${name}">${text}</a>`}</li>`)}</ul>
   </div>`;
 

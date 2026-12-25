@@ -1,0 +1,167 @@
+@use "tokens" as *;
+
+// The eight caption styles, close to app/CaptionStyles.swift. Choosing one plays it once: each word
+// waits its turn (--n), then ends where a finished caption would. Nothing loops.
+
+$word: 0.42s;
+
+@for $i from 1 through 5 {
+  .styles__line span:nth-child(#{$i}) { --n: #{$i - 1}; }
+}
+
+.styles {
+  display: grid;
+  gap: 2.5rem clamp(2rem, 5vw, 5rem);
+  align-items: center;
+
+  @media (min-width: 62rem) { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); }
+
+  &__screen {
+    display: grid;
+    place-items: center;
+    container-type: inline-size;
+    min-height: clamp(15rem, 30vw, 24rem);
+    padding: 1.5rem;
+    border-radius: 1rem;
+    background: linear-gradient(150deg, #6b4aa8, #17695f);
+  }
+
+  &__line {
+    --accent: #ffd60a;
+    max-width: 14ch;
+    font-size: clamp(1.7rem, 10cqi, 3.6rem);
+    font-weight: 800;
+    line-height: 1.25;
+    text-align: center;
+    text-wrap: balance;
+  }
+
+  &__line span { display: inline-block; }
+
+  &__controls { display: grid; gap: 1.5rem; }
+
+  &__about p { display: none; }
+
+  &__motion {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 2.75rem;
+    cursor: pointer;
+
+    input { width: 1.4rem; height: 1.4rem; margin: 0; accent-color: $green; }
+
+    @media (prefers-reduced-motion: reduce) { display: none; }
+  }
+
+  &__still { @include motion-ok { display: none; } }
+}
+
+@each $name in clean, karaoke, pop, highlight, pill, punch, glow, typewriter {
+  .styles:has(#style-#{$name}:checked) #about-style-#{$name} { display: block; }
+}
+
+// An outline that's drawn behind the letters
+@mixin outline($width) {
+  -webkit-text-stroke: $width #000;
+  paint-order: stroke fill;
+}
+
+.styles:has(#style-clean:checked) .styles__line {
+  padding: 0.3em 0.6em;
+  border-radius: 0.3em;
+  background: rgb(0 0 0 / 0.75);
+}
+
+.styles:has(#style-karaoke:checked) .styles__line {
+  @include outline(0.12em);
+  span { margin-inline: 0.06em; } // room to grow
+  .is-key { color: var(--accent); scale: 1.12; }
+}
+
+.styles:has(#style-pop:checked) .styles__line {
+  @include outline(0.14em);
+  font-size: clamp(2rem, 13cqi, 4.8rem);
+  line-height: 1.1;
+}
+
+.styles:has(#style-highlight:checked) .styles__line {
+  text-shadow: 0 0.05em 0.2em rgb(0 0 0 / 0.6);
+  span { padding-inline: 0.18em; border-radius: 0.2em; }
+  .is-key { background: #7c3aed; }
+}
+
+.styles:has(#style-pill:checked) .styles__line {
+  max-width: 16ch;
+  padding: 0.4em 0.9em;
+  border-radius: 1.2em;
+  background: #fff;
+  color: #111;
+}
+
+.styles:has(#style-punch:checked) .styles__line {
+  @include outline(0.12em);
+  font-weight: 900;
+  font-size: clamp(1.9rem, 11.5cqi, 4.2rem);
+  line-height: 1.1;
+  text-transform: uppercase;
+  text-shadow: 0.07em 0.07em 0 #000;
+  .is-key { color: #ffe600; }
+}
+
+.styles:has(#style-glow:checked) .styles__line {
+  font-weight: 600;
+  text-shadow: 0 0 0.15em #8a0f40, 0 0 0.45em #c2185b, 0 0 0.9em #c2185b;
+}
+
+.styles:has(#style-typewriter:checked) .styles__line {
+  padding: 0.5em 0.7em;
+  border-radius: 0.16em;
+  background: rgb(0 0 0 / 0.8);
+  color: #f5f5f5;
+  font: 700 clamp(1.3rem, 7cqi, 2.5rem)/1.4 Menlo, ui-monospace, Consolas, monospace;
+
+  span:last-child::after {
+    content: "";
+    display: inline-block;
+    width: 0.12em;
+    height: 1.1em;
+    margin-inline-start: 0.1em;
+    background: #34d399;
+    vertical-align: text-bottom;
+  }
+}
+
+@mixin plays($name) {
+  .styles:has(#style-#{$name}:checked):has(#style-motion:checked) .styles__line span { @content; }
+}
+
+@include motion-ok {
+  @include plays(karaoke) { animation: said-karaoke $word calc(0.3s + var(--n) * $word) both; }
+  @include plays(highlight) { animation: said-box $word calc(0.3s + var(--n) * $word) step-end both; }
+  @include plays(pop) { animation: said-pop 0.3s calc(0.3s + var(--n) * $word) cubic-bezier(0.3, 1.7, 0.6, 1) backwards; }
+  @include plays(pill) { animation: said-pill 0.2s calc(0.3s + var(--n) * $word) backwards; }
+  @include plays(punch) { animation: said-punch 0.5s 0.2s cubic-bezier(0.3, 1.9, 0.6, 1) backwards; }
+  @include plays(glow) { animation: said-glow 0.7s 0.2s ease-out backwards; }
+  @include plays(typewriter) { animation: said-type $word calc(0.3s + var(--n) * $word) steps(7) backwards; }
+
+  .styles:has(#style-typewriter:checked):has(#style-motion:checked) .styles__line span:last-child::after {
+    animation: blink 1s 3s step-end 4;
+  }
+}
+
+// "both" keeps every word plain before and after its turn, so the last thing you see is the whole line.
+@keyframes said-karaoke {
+  0%, 100% { color: #fff; scale: 1; }
+  15%, 85% { color: var(--accent); scale: 1.12; }
+}
+@keyframes said-box {
+  1% { background: #7c3aed; }
+  0%, 100% { background: transparent; }
+}
+@keyframes said-pop { from { opacity: 0; scale: 0.4; } }
+@keyframes said-pill { from { color: #767676; } }
+@keyframes said-punch { from { opacity: 0; scale: 0.6; } }
+@keyframes said-glow { from { opacity: 0; translate: 0 0.5em; } }
+@keyframes said-type { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 -0.3em 0 0); } }
+@keyframes blink { 50% { opacity: 0; } }

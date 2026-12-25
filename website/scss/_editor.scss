@@ -1,0 +1,297 @@
+@use "sass:list";
+@use "sass:map";
+@use "tokens" as *;
+
+// A small working copy of the editor. No JavaScript: .editor looks at its own checked boxes
+// with :has(), then reshapes the picture and hides layers. Sizes inside the picture use cqmin
+// (a hundredth of its short side), the way the app keeps text the same size in every shape.
+
+$tracks: (
+  "zoom": --zoom,
+  "text": --text-track,
+  "input": --input,
+  "video": --video,
+  "audio": --audio,
+  "captions": --captions,
+);
+
+// Where each item starts on its track and how long it is, in percent.
+$items: (
+  "zoom": (14 22, 66 16),
+  "text": (4 30, 58 18),
+  "input": (20 7, 40 7, 52 7, 80 7),
+  "video": (0 48, 49 28, 78 22),
+  "audio": (0 48, 49 28, 78 22),
+  "captions": (2 26, 30 17, 51 22, 76 20),
+);
+
+.editor {
+  display: grid;
+  gap: 2.5rem clamp(2rem, 4vw, 4rem);
+  align-items: center;
+
+  @media (min-width: 62rem) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+
+  &__preview {
+    display: grid;
+    place-items: center;
+    min-height: 30rem; // room for the tallest shape, so nothing below moves
+  }
+
+  &__controls { display: grid; gap: 2rem; min-width: 0; }
+}
+
+.frame {
+  position: relative;
+  overflow: hidden;
+  container-type: size;
+  width: min(100%, 16.5rem);
+  aspect-ratio: 9 / 16;
+  border-radius: 0.75rem;
+  outline: 1px solid var(--line);
+  background: #000;
+  color: #fff;
+
+  .editor:has(#shape-wide:checked) & { width: min(100%, 38rem); aspect-ratio: 16 / 9; }
+  .editor:has(#shape-square:checked) & { width: min(100%, 25rem); aspect-ratio: 1; }
+
+  &__video {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(150deg, #b9a5ff, #58d6c9);
+  }
+
+  // The recorded window
+  .mock {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    display: grid;
+    grid-template: auto auto 1fr / 1fr 1fr;
+    gap: 3cqmin 4cqmin;
+    width: 84cqmin;
+    height: 62cqmin;
+    padding: 4cqmin 5cqmin 6cqmin;
+    border-radius: 3cqmin;
+    background: #fff;
+    color: $plum;
+    font-size: 5cqmin;
+    line-height: 1.2;
+    translate: -50% -50%;
+    box-shadow: 0 3cqmin 8cqmin rgb(0 0 0 / 0.3);
+
+    &__bar {
+      grid-column: 1 / -1;
+      width: 14cqmin;
+      height: 3cqmin;
+      background: radial-gradient(circle at 1.5cqmin 50%, #8b7a9c 1.4cqmin, transparent 1.5cqmin) 0 0 / 5cqmin 100%;
+    }
+
+    &__title { grid-column: 1 / -1; font-weight: 700; }
+
+    &__tile {
+      position: relative;
+      padding: 3cqmin;
+      border: 0.6cqmin solid #cfc4da;
+      border-radius: 2cqmin;
+      background: #f6f3f9;
+
+      &--dark { border-color: #7e22ce; background: #221030; color: #fff; }
+
+      img { position: absolute; bottom: -4cqmin; left: 45%; width: 11cqmin; }
+    }
+
+    &__click {
+      position: absolute;
+      bottom: 0;
+      left: 45%;
+      width: 14cqmin;
+      height: 14cqmin;
+      border: 1.4cqmin solid #ff6bd0;
+      border-radius: 50%;
+      translate: -50% 35%;
+    }
+  }
+
+  &__person {
+    position: absolute;
+    right: 2cqmin;
+    bottom: 0;
+    width: 38cqmin;
+    fill: $plum-light;
+    filter: drop-shadow(0 0 2cqmin rgb(0 0 0 / 0.35));
+
+    circle { fill: #e2a27a; }
+  }
+
+  &__text,
+  &__caption {
+    position: absolute;
+    left: 5cqmin;
+    font-weight: 750;
+    line-height: 1.2;
+  }
+
+  &__text {
+    top: 6cqmin;
+    right: 22cqmin;
+    color: $plum;
+    font: 400 8.5cqmin/1.1 var(--display);
+  }
+
+  &__caption {
+    bottom: 7cqmin;
+    max-width: 56cqmin;
+    padding: 1.5cqmin 3cqmin;
+    border-radius: 2cqmin;
+    background: rgb(0 0 0 / 0.75);
+    font-size: 5.6cqmin;
+  }
+
+  // Sound level
+  &__sound {
+    position: absolute;
+    top: 4cqmin;
+    right: 4cqmin;
+    display: flex;
+    align-items: center;
+    gap: 1cqmin;
+    height: 9cqmin;
+    padding: 2cqmin;
+    border-radius: 1.5cqmin;
+    background: rgb(0 0 0 / 0.75);
+
+    b { width: 1.2cqmin; height: 60%; background: #5aff00; }
+    b:nth-child(2) { height: 100%; }
+    b:nth-child(4) { height: 35%; }
+  }
+
+  // Zoom punches in on the Dark button. A hard cut, like the app's.
+  .editor:has(#layer-zoom:checked) & .mock { scale: var(--punch, 1.3); transform-origin: 75% 70%; }
+
+  // Each shape gets its own arrangement, as it would in the app.
+  .editor:has(#shape-wide:checked) & {
+    --punch: 1.18;
+    .mock { top: 43%; left: 34%; height: 56cqmin; }
+    .frame__text { top: 17cqmin; right: 4cqmin; left: 68%; }
+    .frame__caption { max-width: none; }
+  }
+
+  .editor:has(#shape-square:checked) & {
+    --punch: 1.05;
+    .mock { top: 51%; height: 44cqmin; }
+    .frame__person { width: 30cqmin; }
+    .frame__caption { bottom: 5cqmin; font-size: 5cqmin; }
+  }
+
+  .editor:not(:has(#layer-text:checked)) &__text,
+  .editor:not(:has(#layer-input:checked)) .mock__click,
+  .editor:not(:has(#layer-video:checked)) &__video,
+  .editor:not(:has(#layer-audio:checked)) &__sound,
+  .editor:not(:has(#layer-captions:checked)) &__caption { visibility: hidden; }
+
+  // With the video off, the title sits on black.
+  .editor:not(:has(#layer-video:checked)) &__text { color: #fff; }
+
+  @include motion-ok { transition: width 0.45s, aspect-ratio 0.45s; transition-timing-function: cubic-bezier(0.3, 0, 0.1, 1); }
+}
+
+.layers {
+  position: relative;
+  min-width: 0;
+  border: 0;
+
+  legend { margin-block-end: 0.6rem; }
+}
+
+.layer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 0.75rem;
+  align-items: center;
+  padding-block: 0.35rem 0.75rem;
+  border-block-start: 1px solid var(--line);
+
+  @each $name, $color in $tracks {
+    &--#{$name} {
+      --track: var(#{$color});
+
+      @each $item in map.get($items, $name) {
+        i:nth-child(#{list.index(map.get($items, $name), $item)}) {
+          left: list.nth($item, 1) * 1%;
+          width: list.nth($item, 2) * 1%;
+        }
+      }
+    }
+  }
+
+  input {
+    width: 1.4rem;
+    height: 1.4rem;
+    margin: 0;
+    outline-offset: 2px;
+  }
+
+  label { padding-block: 0.55rem; cursor: pointer; }
+
+  p {
+    grid-column: 2 / -1;
+    color: var(--text-soft);
+    font-size: 1rem;
+    line-height: 1.45;
+  }
+
+  // Its clips, drawn as they are in the app
+  &__items {
+    position: relative;
+    grid-area: 1 / 3;
+    height: 1.9rem;
+
+    i {
+      position: absolute;
+      inset-block: 0;
+      overflow: hidden;
+      padding-inline: 0.4rem;
+      border: 1.5px solid var(--track);
+      border-radius: 0.4rem;
+      background: color-mix(in srgb, var(--track) 16%, var(--card));
+      font: 650 0.85rem/1.7rem var(--body);
+      white-space: nowrap;
+    }
+
+    .wave::before {
+      content: "";
+      position: absolute;
+      inset: 0.4rem 0.2rem;
+      background: repeating-linear-gradient(90deg, var(--track) 0 2px, transparent 2px 5px);
+      clip-path: polygon(0 40%, 12% 10%, 25% 45%, 40% 0, 55% 40%, 70% 20%, 85% 45%, 100% 30%, 100% 70%, 85% 55%, 70% 80%, 55% 60%, 40% 100%, 25% 55%, 12% 90%, 0 60%);
+    }
+
+    // The playhead, which moves through the edit as you scroll past it
+    &::after {
+      content: "";
+      position: absolute;
+      inset: -0.35rem auto -0.35rem 30%;
+      width: 2px;
+      background: var(--text);
+    }
+  }
+
+  &:not(:has(:checked)) &__items i { border-style: dashed; background: none; opacity: 0.6; }
+}
+
+@include motion-ok {
+  @supports ((animation-timeline: view()) and (animation-range: entry)) {
+    .layers { view-timeline: --layers block; }
+    .layer__items::after {
+      animation: play linear both;
+      animation-timeline: --layers;
+      animation-range: cover 15% cover 85%;
+    }
+  }
+}
+
+@keyframes play {
+  from { left: 0; }
+  to { left: 100%; }
+}

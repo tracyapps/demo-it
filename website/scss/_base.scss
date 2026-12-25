@@ -6,6 +6,11 @@
   font-display: swap;
 }
 
+// Pages cross-fade into each other, where the browser can.
+@include motion-ok {
+  @view-transition { navigation: auto; }
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 
 html {

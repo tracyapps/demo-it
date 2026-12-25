@@ -10,7 +10,7 @@ const contact = (env) => (env.CONTACT_EMAIL ? html`Email <a href="mailto:${env.C
 
 export const privacyPage = (env) => words('Privacy', html`
   <h1>Privacy</h1>
-  <p>Last changed December 24, 2026.</p>
+  <p>Last changed December 25, 2026.</p>
 
   <h2>Without an account</h2>
   <p>demo it works on your Mac without an account. Recordings, transcripts and exports stay there. This website sets no cookies until you sign in, and has no trackers or ads.</p>
@@ -27,6 +27,9 @@ export const privacyPage = (env) => words('Privacy', html`
   <p>One cookie keeps you signed in for up to 30 days after your last visit. Another remembers your email address for a few minutes while you type in your code.</p>
   <p>Your email address is never shown on your profile or posts. We don’t sell anything about you, and an account doesn’t sign you up for news.</p>
 
+  <h2 id="testing">If you ask to test demo it</h2>
+  <p>We keep your email address and what you tell us, to decide who to invite and to send the invitation. We don’t use it for anything else. It’s deleted after a year${env.CONTACT_EMAIL ? ', or sooner if you ask' : ''}. Requests that look like spam are deleted after 30 days.</p>
+
   <h2>What gets uploaded, and who sees it</h2>
   <p>Nothing leaves your Mac until you choose to publish it.</p>
   <ul>
@@ -41,7 +44,7 @@ export const privacyPage = (env) => words('Privacy', html`
     <li><a href="https://www.cloudflare.com/privacypolicy/">Cloudflare</a> runs the website and stores accounts and posts. Like any web host, it handles the network address of each visitor.</li>
     <li><a href="https://resend.com/legal/privacy-policy">Resend</a> sends our emails, such as sign-in codes.</li>
   </ul>
-  <p>To stop abuse we count sign-in attempts and reports. Those counts use scrambled addresses, and are cleared within about two days. If you report a page, we keep what you wrote, and your email address if you gave it, so we can answer you.</p>
+  <p>To stop abuse we count sign-in attempts, reports and requests to test. Those counts use scrambled addresses, and are cleared within about two days. If you report a page, we keep what you wrote, and your email address if you gave it, so we can answer you.</p>
 
   <h2>Leaving</h2>
   <p>You can download your details or delete your account in Settings. Deleting removes your account, posts, pictures and video right away. Backups of the database are gone within 30 days.</p>

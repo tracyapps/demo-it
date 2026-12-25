@@ -11,9 +11,10 @@ import { account } from './account.js';
 import { api } from './api.js';
 import { connect } from './connect.js';
 import { signIn } from './sign-in.js';
+import { testing } from './testing.js';
 
 const SECRETS = ['AUTH_SECRET', 'RESEND_API_KEY', 'INVITED_EMAILS'];
-const SETTINGS = ['DB', 'FILES', 'IMAGES', 'ASSETS', 'SITE_ORIGIN', 'MY_ORIGIN', 'SIGNUPS', 'SEARCH_ENGINES', 'EMAIL_FROM', 'CONTACT_EMAIL',
+const SETTINGS = ['DB', 'FILES', 'IMAGES', 'ASSETS', 'SITE_ORIGIN', 'MY_ORIGIN', 'SIGNUPS', 'SEARCH_ENGINES', 'EMAIL_FROM', 'CONTACT_EMAIL', 'OWNER_EMAILS',
   'EMAILS_PER_DAY', 'STORAGE_PER_PERSON_MB', 'VIDEO_LIMIT_MB'];
 
 export const site = new Hono({ strict: false });
@@ -67,11 +68,12 @@ pages.post('/report', async (c) => {
   return c.html(message({ heading: 'Report sent', text: 'Thank you. A person will look at it.' }));
 });
 
+pages.route('/testing', testing);
 pages.route('/account', signIn);
 pages.route('/account', account);
 pages.route('/connect', connect);
 
-for (const path of ['/api', '/account', '/connect', '/privacy', '/terms', '/report']) {
+for (const path of ['/api', '/account', '/connect', '/privacy', '/terms', '/report', '/testing']) {
   site.all(path, (c) => pages.fetch(c.req.raw, c.env, c.executionCtx));
   site.all(`${path}/*`, (c) => pages.fetch(c.req.raw, c.env, c.executionCtx));
 }

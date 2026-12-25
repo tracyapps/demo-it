@@ -1,0 +1,31 @@
+@use "tokens" as *;
+
+.stage {
+  display: grid;
+  gap: 1.75rem clamp(2rem, 6vw, 6rem);
+  padding-block: clamp(2.5rem, 5vw, 4rem);
+  border-block-start: 1px solid var(--line);
+
+  @media (min-width: 56rem) {
+    grid-template-columns: 1fr 2fr;
+
+    &__name { position: sticky; top: 2rem; align-self: start; } // stays beside its list
+  }
+
+  &__name p { margin-block-start: 0.5rem; color: var(--text-soft); }
+
+  &__items {
+    display: grid;
+    gap: 1.75rem;
+    list-style: none;
+
+    p { margin-block-start: 0.25rem; }
+  }
+
+  &__date.stage__date { color: var(--text-soft); font-size: 1rem; }
+
+  // Green is "this one, now", as it is in the app.
+  &--now {
+    border-block-start: 0.4rem solid var(--live);
+  }
+}

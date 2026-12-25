@@ -1,0 +1,116 @@
+@use "tokens" as *;
+
+// The capture bar in the hero: three radio buttons and a clock, with no JavaScript.
+// .hero:has(#bar-record:checked) is recording, #bar-pause is paused, and #bar-stop is stopped.
+
+// Whole numbers the browser can count through. The clock prints them with counter().
+@property --seconds { syntax: "<integer>"; inherits: true; initial-value: 0; }
+@property --minutes { syntax: "<integer>"; inherits: true; initial-value: 0; }
+@keyframes seconds { to { --seconds: 60; } }
+@keyframes minutes { to { --minutes: 60; } }
+@keyframes breathe { 50% { opacity: 0.35; } }
+
+.bar {
+  min-width: 0;
+  border: 0;
+
+  legend { margin-block-end: 0.75rem; }
+
+  &__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1.5rem;
+    max-width: 44rem;
+    padding: 0.6rem 0.6rem 0.6rem clamp(0.9rem, 4vw, 1.5rem);
+    border: 1px solid rgb(255 255 255 / 0.22);
+    border-radius: 1.1rem;
+    background: #2c1440;
+    box-shadow: 0 1rem 3rem rgb(0 0 0 / 0.35);
+  }
+
+  &__clock {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 1.5rem;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__light {
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 2px solid #fff;
+    border-radius: 50%;
+  }
+
+  &__time {
+    counter-reset: minutes var(--minutes) seconds var(--seconds);
+
+    &::after { content: counter(minutes, decimal-leading-zero) ":" counter(seconds, decimal-leading-zero); }
+  }
+
+  &__buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+
+    input {
+      position: absolute;
+      opacity: 0;
+    }
+  }
+
+  label {
+    display: flex;
+    align-items: center;
+    min-height: 3rem;
+    padding-inline: clamp(0.8rem, 3.5vw, 1.25rem);
+    border: 2px solid transparent;
+    border-radius: 0.75rem;
+    background: rgb(255 255 255 / 0.12);
+    cursor: pointer;
+
+    &:hover { background: rgb(255 255 255 / 0.22); }
+  }
+
+  &__record.bar__record { background: $pink; }
+  &__record.bar__record:hover { background: #b30045; }
+
+  input:focus-visible + label { outline: 3px solid var(--focus); outline-offset: 3px; }
+  input:checked + label { border-color: $green; }
+
+  &__note {
+    display: none;
+    margin-block-start: 0.9rem;
+  }
+
+  &:has(#bar-stop:checked) #bar-stopped,
+  &:has(#bar-record:checked) #bar-recording,
+  &:has(#bar-pause:checked) #bar-paused { display: block; }
+
+  // The clock keeps its place while paused, and starts over after Stop.
+  &:is(:has(#bar-record:checked), :has(#bar-pause:checked)) &__time {
+    animation: seconds 60s steps(60) infinite, minutes 3600s steps(60) infinite;
+  }
+  &:has(#bar-pause:checked) &__time { animation-play-state: paused; }
+  &:has(#bar-record:checked) &__light { background: $pink; }
+}
+
+// While it's "recording": the page gets the app's region frame, and the logo's record button lights up.
+.hero:has(#bar-record:checked) {
+  &::after {
+    content: "";
+    position: fixed;
+    z-index: 2;
+    inset: 0;
+    border: 5px dotted $pink;
+    pointer-events: none;
+  }
+
+  @include motion-ok {
+    .bar__light { animation: breathe 2s ease-in-out infinite; }
+  }
+}

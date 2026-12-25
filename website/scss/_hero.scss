@@ -21,18 +21,7 @@
     }
   }
 
-  // The real capture bar, ready to record.
-  &__bar {
-    width: 100%;
-
-    // On phones it runs off the left, so the Record button stays big enough to read.
-    @media (max-width: 40rem) {
-      width: auto;
-      max-width: none;
-      height: 3rem;
-      margin-inline-start: calc(100vw - var(--gutter) * 2 - 3rem * 1712 / 117);
-    }
-  }
+  &__more { color: inherit; }
 }
 
 // The headline is the logo, drawn around live text. Every measurement is in em,

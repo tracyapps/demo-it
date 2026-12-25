@@ -11,6 +11,8 @@ export async function cleanUp(env) {
     env.DB.prepare('DELETE FROM verification WHERE expiresAt < ?').bind(iso),
     env.DB.prepare('DELETE FROM app_code WHERE expires_at < ?').bind(now),
     env.DB.prepare('DELETE FROM rate_limit WHERE window_start < ? - window_ms').bind(now),
+    // Spam after 30 days, and everyone else on the testers list after a year.
+    env.DB.prepare(`DELETE FROM tester WHERE updated_at < CASE status WHEN 'spam' THEN ?1 ELSE ?2 END`).bind(now - 30 * DAY, now - 365 * DAY),
     // People who signed in but never finished making an account.
     env.DB.prepare('DELETE FROM user WHERE createdAt < ? AND id NOT IN (SELECT user_id FROM profile)').bind(new Date(now - 7 * DAY).toISOString()),
     // R2 drops the parts of an unfinished video by itself after 7 days.

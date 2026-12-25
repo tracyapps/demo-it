@@ -146,6 +146,10 @@ textarea { resize: vertical; }
   ul { margin-block-start: 0.5rem; padding-inline-start: 1.25rem; }
 }
 
+.ticks { display: grid; gap: 0.75rem; list-style: none; }
+.ticks li { padding-inline-start: 1.25rem; border-inline-start: 0.3rem solid var(--live); }
+.tester__about { white-space: pre-line; overflow-wrap: anywhere; }
+
 .prose ul { display: grid; gap: 0.5rem; padding-inline-start: 1.25rem; max-width: 62ch; }
 
 meter { width: min(100%, 24rem); height: 1.25rem; }

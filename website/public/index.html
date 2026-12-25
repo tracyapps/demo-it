@@ -33,7 +33,8 @@
           <li><a href="#edit">Edit</a></li>
           <li><a href="#share">Share</a></li>
           <li><a href="#access">Accessibility</a></li>
-          <li><a href="#privacy">Privacy</a></li>
+          <li><a href="/roadmap">Roadmap</a></li>
+          <li><a href="/testing">Testing</a></li>
         </ul>
       </nav>
     </div>
@@ -50,21 +51,72 @@
         </h1>
         <div class="hero__intro">
           <p>demo it is a Mac app for recording your screen, cutting it down to the useful part, and sharing it as a captioned video or a step-by-step page.</p>
-          <a class="button" href="#record">See how it works</a>
+          <div class="actions">
+            <a class="button" href="/testing">I’m interested in testing</a>
+            <a class="hero__more" href="#record">See how it works</a>
+          </div>
         </div>
-        <img class="hero__bar" src="images/bar-ready.webp" width="1712" height="117" fetchpriority="high"
-          alt="The capture bar, ready to record: buttons for screen, window or region, a menu set to Social demo 9:16, switches for camera, microphone and computer sound, and a pink Record button.">
+        <!-- A working copy of the capture bar. No JavaScript: _bar.scss reads the chosen button with :has() and counts the clock. -->
+        <fieldset class="bar">
+          <legend>Try the capture bar</legend>
+          <div class="bar__row">
+            <p class="bar__clock" aria-hidden="true"><span class="bar__light"></span><span class="bar__time"></span></p>
+            <div class="bar__buttons">
+              <input type="radio" name="bar" id="bar-record" aria-describedby="bar-recording">
+              <label for="bar-record" class="bar__record">Record</label>
+              <input type="radio" name="bar" id="bar-pause" aria-describedby="bar-paused">
+              <label for="bar-pause">Pause</label>
+              <input type="radio" name="bar" id="bar-stop" aria-describedby="bar-stopped" checked>
+              <label for="bar-stop">Stop</label>
+            </div>
+          </div>
+          <p class="bar__note" id="bar-stopped">Press Record. This one is only for show, so nothing is recorded.</p>
+          <p class="bar__note" id="bar-recording">Rolling! In the app, the bar stays out of your video.</p>
+          <p class="bar__note" id="bar-paused">Take your time. The wait never reaches your video.</p>
+        </fieldset>
       </div>
     </div>
 
-    <section class="section" id="record" aria-labelledby="record-title">
+    <section class="section" aria-labelledby="different-title">
+      <div class="wrap">
+        <h2 id="different-title">What makes demo it different</h2>
+        <dl class="fixes">
+          <div>
+            <dt>Every “um” is another trip to the timeline.</dt>
+            <dd><strong>Delete the word instead.</strong> The video closes up, and its captions and zooms move with it.</dd>
+          </div>
+          <div>
+            <dt>The click effects are baked in, and they’re wrong.</dt>
+            <dd><strong>Clicks and shortcuts stay editable.</strong> They’re saved beside the video, so you can restyle, retime or hide them.</dd>
+          </div>
+          <div>
+            <dt>Now it’s needed as a vertical video too.</dt>
+            <dd><strong>Make a copy in another shape.</strong> It keeps your edits and uses the same recordings, so you don’t start over.</dd>
+          </div>
+          <div>
+            <dt>Not everyone can use a video.</dt>
+            <dd><strong>Get a web page from the same recording,</strong> with steps, screenshots, captions and a transcript.</dd>
+          </div>
+          <div>
+            <dt>Alt text is the thing you meant to go back for.</dt>
+            <dd><strong>demo it asks before you export.</strong> It finds what’s missing and takes you there.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="section section--raised" id="record" aria-labelledby="record-title">
       <div class="wrap split">
         <div class="stack">
           <h2 id="record-title">Record the screen, a window, or just a corner of it</h2>
-          <p>Set the shape before you start, and everything you record fits. Add your camera with the background cut out, your microphone, or the sound from your Mac.</p>
+          <p>Pick a shape before you start: vertical, horizontal, square, or the shape of your screen. You can change it later. Add your camera with the background cut out, your microphone, or the sound from your Mac.</p>
           <p>Clicks and keyboard shortcuts are saved beside the video instead of baked into it, so you can restyle them or hide them later.</p>
         </div>
         <div class="bars">
+          <figure>
+            <img src="images/bar-ready.webp" width="1712" height="117" loading="lazy" alt="The capture bar before recording: buttons for screen, window or region, a menu set to Social demo 9:16, switches for camera, microphone and computer sound, and a pink Record button.">
+            <figcaption>Choose what to record, and which sources go with it.</figcaption>
+          </figure>
           <figure>
             <img src="images/bar-recording.webp" width="1331" height="119" loading="lazy" alt="The capture bar while recording, showing 00:42, Clip 2, New Clip, Pause and Stop.">
             <figcaption><strong>New Clip</strong> marks a cut while you keep going.</figcaption>
@@ -77,30 +129,82 @@
       </div>
     </section>
 
-    <section class="section section--raised" id="edit" aria-labelledby="edit-title">
+    <section class="section" id="edit" aria-labelledby="edit-title">
       <div class="wrap">
         <div class="stack stack--intro">
           <h2 id="edit-title">Every layer has its own track</h2>
-          <p>Zooms, text and clicks sit above your clips, so you can move one without redoing the rest.</p>
+          <p>Zooms, text and clicks are separate from your clips, so you can change one without redoing the rest. Turn some off, then try another shape.</p>
         </div>
-        <picture>
-          <source media="(max-width: 40rem) and (prefers-color-scheme: dark)" srcset="images/timeline-dark-small.webp" width="1094" height="532">
-          <source media="(max-width: 40rem)" srcset="images/timeline-light-small.webp" width="1094" height="532">
-          <source media="(prefers-color-scheme: dark)" srcset="images/timeline-dark.webp" width="2880" height="638">
-          <img class="shot" src="images/timeline-light.webp" width="2880" height="638" loading="lazy" alt="The timeline: three numbered steps along the top, then tracks for zoom, text, captions, input and video, with the first zoom selected.">
-        </picture>
-        <dl class="tracks">
-          <div class="track track--zoom"><dt>Zoom</dt><dd>Punch in on a detail, and hold it across as many clips as you like.</dd></div>
-          <div class="track track--text"><dt>Text</dt><dd>Add titles and labels, and drag them where you want them.</dd></div>
-          <div class="track track--captions"><dt>Captions</dt><dd>Start from one of eight styles, then make it yours.</dd></div>
-          <div class="track track--input"><dt>Input</dt><dd>Show clicks and shortcuts, retime them, or turn them off.</dd></div>
-          <div class="track track--video"><dt>Video</dt><dd>Stack your camera or a cutaway over the main recording.</dd></div>
-          <div class="track track--audio"><dt>Audio</dt><dd>Record narration over the edit, then set volume and fades.</dd></div>
-        </dl>
+        <!-- A small working copy of the editor. No JavaScript: see _editor.scss. -->
+        <div class="editor">
+          <div class="editor__preview">
+            <div class="frame" role="img" aria-label="A drawing of a demo being edited: a settings window with the mouse on its Dark button, a title, a caption, and a presenter in the corner.">
+              <div class="frame__video">
+                <div class="mock">
+                  <span class="mock__bar"></span>
+                  <span class="mock__title">Appearance</span>
+                  <span class="mock__tile">Light</span>
+                  <span class="mock__tile mock__tile--dark">Dark<span class="mock__click"></span><img src="images/cursor.svg" width="135" height="186" alt=""></span>
+                </div>
+                <svg class="frame__person" viewBox="0 0 100 100"><path d="M8 100c0-26 18-40 42-40s42 14 42 40z"/><circle cx="50" cy="35" r="22"/></svg>
+              </div>
+              <span class="frame__text">Dark mode in one click</span>
+              <span class="frame__caption">Choose Dark and everything follows.</span>
+              <span class="frame__sound"><b></b><b></b><b></b><b></b></span>
+            </div>
+          </div>
+          <div class="editor__controls">
+            <fieldset class="pills">
+              <legend>Shape</legend>
+              <input type="radio" name="shape" id="shape-tall" checked><label for="shape-tall">Vertical 9:16</label>
+              <input type="radio" name="shape" id="shape-wide"><label for="shape-wide">Horizontal 16:9</label>
+              <input type="radio" name="shape" id="shape-square"><label for="shape-square">Square 1:1</label>
+            </fieldset>
+            <fieldset class="layers">
+              <legend>Show these layers</legend>
+              <div class="layer layer--zoom">
+                <input type="checkbox" id="layer-zoom" aria-describedby="about-zoom" checked>
+                <label for="layer-zoom">Zoom</label>
+                <p id="about-zoom">Punch in on a detail, and hold it across as many clips as you like.</p>
+                <div class="layer__items" aria-hidden="true"><i>Zoom 1</i><i></i></div>
+              </div>
+              <div class="layer layer--text">
+                <input type="checkbox" id="layer-text" aria-describedby="about-text" checked>
+                <label for="layer-text">Text</label>
+                <p id="about-text">Add titles and labels, and drag them where you want them.</p>
+                <div class="layer__items" aria-hidden="true"><i>Title</i><i></i></div>
+              </div>
+              <div class="layer layer--input">
+                <input type="checkbox" id="layer-input" aria-describedby="about-input" checked>
+                <label for="layer-input">Input</label>
+                <p id="about-input">Show clicks and shortcuts, retime them, or turn them off.</p>
+                <div class="layer__items" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              </div>
+              <div class="layer layer--video">
+                <input type="checkbox" id="layer-video" aria-describedby="about-video" checked>
+                <label for="layer-video">Video</label>
+                <p id="about-video">Stack your camera or a cutaway over the main recording.</p>
+                <div class="layer__items" aria-hidden="true"><i>Clip 1</i><i>Clip 2</i><i></i></div>
+              </div>
+              <div class="layer layer--audio">
+                <input type="checkbox" id="layer-audio" aria-describedby="about-audio" checked>
+                <label for="layer-audio">Audio</label>
+                <p id="about-audio">Record narration over the edit, then set volume and fades.</p>
+                <div class="layer__items" aria-hidden="true"><i class="wave"></i><i class="wave"></i><i class="wave"></i></div>
+              </div>
+              <div class="layer layer--captions">
+                <input type="checkbox" id="layer-captions" aria-describedby="about-captions" checked>
+                <label for="layer-captions">Captions</label>
+                <p id="about-captions">Build them from the transcript, or type your own.</p>
+                <div class="layer__items" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              </div>
+            </fieldset>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="words-title">
+    <section class="section section--raised" aria-labelledby="words-title">
       <div class="wrap split">
         <div class="stack">
           <h2 id="words-title">Delete a word and the video closes the gap</h2>
@@ -120,6 +224,8 @@
             <label><input type="checkbox" id="cut-pauses"> 2 pauses</label>
             <label><input type="checkbox" id="cut-fillers"> 3 filler words</label>
           </fieldset>
+          <!-- The same 21 seconds as clips. Each piece is as wide as it is long. -->
+          <div class="transcript__clips" aria-hidden="true"><i></i><i class="is-filler"></i><i></i><i class="is-pause"></i><i></i><i class="is-filler"></i><i></i><i class="is-pause"></i><i></i><i class="is-filler"></i><i></i></div>
           <p class="transcript__length" role="status">Video length:
             <span class="length length--full">21 seconds</span>
             <span class="length length--pauses">16 seconds</span>
@@ -130,12 +236,50 @@
       </div>
     </section>
 
-    <section class="section section--raised" id="share" aria-labelledby="share-title">
+    <section class="section section--plum" id="captions" aria-labelledby="captions-title">
+      <div class="wrap">
+        <div class="stack stack--intro">
+          <h2 id="captions-title">Eight ways to say it in writing</h2>
+          <p>Captions come from your transcript. Start from a style, then change its font, colors and timing.</p>
+        </div>
+        <!-- No JavaScript: see _captions.scss. Each style plays once when it's chosen. -->
+        <div class="styles">
+          <div class="styles__screen"><p class="styles__line"><span>Choose</span> <span class="is-key">Dark</span> <span>and</span> <span>everything</span> <span>follows</span></p></div>
+          <div class="styles__controls">
+            <fieldset class="pills">
+              <legend>Caption style</legend>
+              <input type="radio" name="style" id="style-clean" aria-describedby="about-style-clean" checked><label for="style-clean">Clean</label>
+              <input type="radio" name="style" id="style-karaoke" aria-describedby="about-style-karaoke"><label for="style-karaoke">Karaoke</label>
+              <input type="radio" name="style" id="style-pop" aria-describedby="about-style-pop"><label for="style-pop">Pop</label>
+              <input type="radio" name="style" id="style-highlight" aria-describedby="about-style-highlight"><label for="style-highlight">Highlight Box</label>
+              <input type="radio" name="style" id="style-pill" aria-describedby="about-style-pill"><label for="style-pill">Progress Pill</label>
+              <input type="radio" name="style" id="style-punch" aria-describedby="about-style-punch"><label for="style-punch">Punch</label>
+              <input type="radio" name="style" id="style-glow" aria-describedby="about-style-glow"><label for="style-glow">Glow</label>
+              <input type="radio" name="style" id="style-typewriter" aria-describedby="about-style-typewriter"><label for="style-typewriter">Typewriter</label>
+            </fieldset>
+            <div class="styles__about">
+            <p id="about-style-clean">White bold text on a dark rounded box. No motion.</p>
+            <p id="about-style-karaoke">The word being said changes color and grows.</p>
+            <p id="about-style-pop">Big outlined words that pop in as they’re said.</p>
+            <p id="about-style-highlight">A colored box moves from word to word.</p>
+            <p id="about-style-pill">Gray words on a white pill, darkening as they’re said.</p>
+            <p id="about-style-punch">Heavy capitals, a hard shadow and one bright keyword.</p>
+            <p id="about-style-glow">Soft light around the words as they rise into place.</p>
+            <p id="about-style-typewriter">Letters typed one at a time, with a cursor.</p>
+            </div>
+            <label class="styles__motion"><input type="checkbox" id="style-motion" checked> Motion</label>
+            <p class="styles__still">Your system asks for less motion, so these stay still. The app’s preview does the same.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="share" aria-labelledby="share-title">
       <div class="wrap split split--share">
         <div class="stack">
           <h2 id="share-title">Share the video, or the whole tutorial</h2>
-          <h3>A vertical video</h3>
-          <p>A 1080 × 1920 MP4, sized for TikTok, Reels and Shorts. Captions can be part of the picture, or saved beside it as SRT or WebVTT files.</p>
+          <h3>A video in the shape you need</h3>
+          <p>Vertical for TikTok, Reels and Shorts, horizontal for YouTube, or square. Need two? <strong>New Project from This One</strong> copies your edit into another shape. Captions can be part of the picture, or saved beside it as SRT or WebVTT files.</p>
           <h3>A page people can follow</h3>
           <p>Split the recording into steps and demo it writes the page: a heading, an instruction and a screenshot for each one. It’s plain HTML and CSS with no scripts, so you can host it anywhere and style it yourself.</p>
           <ul class="files" aria-label="Files in an exported tutorial">
@@ -178,10 +322,31 @@
       </div>
     </section>
 
+    <section class="section section--raised" id="need" aria-labelledby="need-title">
+      <div class="wrap split split--top">
+        <div class="stack">
+          <h2 id="need-title">What you need</h2>
+          <p>demo it is built for the Mac. There’s nothing else to buy, install or sign up for to record, edit and export.</p>
+        </div>
+        <dl class="specs">
+          <div><dt>System</dt><dd>macOS 26 or later</dd></div>
+          <div><dt>Mac</dt><dd>Apple silicon. It’s built for Intel too, but nobody has tried it on one yet.</dd></div>
+          <div><dt>Space</dt><dd>About 66 MB for the app, plus your recordings</dd></div>
+          <div><dt>Permission to record</dt><dd>Screen Recording. macOS asks for Camera, Microphone and Input Monitoring only if you use what needs them.</dd></div>
+          <div><dt>Exports</dt><dd>MP4 video, SRT and WebVTT captions, and tutorial pages in HTML and CSS</dd></div>
+          <div><dt>Account</dt><dd>Not needed. It’s only for putting tutorials online.</dd></div>
+        </dl>
+      </div>
+    </section>
+
     <section class="section section--plum" aria-labelledby="status-title">
       <div class="wrap stack">
-        <h2 id="status-title">Coming soon</h2>
-        <p>demo it is being built for macOS 26. There’s nothing to download yet, and this page will change when there is.</p>
+        <h2 id="status-title">Coming soon, and looking for testers</h2>
+        <p>There’s nothing to download yet. We’re inviting a few people at a time to try demo it on real work and tell us what’s confusing, slow or broken.</p>
+        <div class="actions">
+          <a class="button" href="/testing">I’m interested in testing</a>
+          <a href="/roadmap">See the roadmap</a>
+        </div>
       </div>
     </section>
 
@@ -189,8 +354,13 @@
 
   <footer class="site-footer">
     <div class="wrap">
-      <p>No trackers and no scripts. The only cookies are for signing in. <a href="/privacy">Privacy</a></p>
-      <a href="#main">Back to top</a>
+      <p>No trackers and no scripts, even in the parts you can play with. The only cookies are for signing in.</p>
+      <ul class="site-nav" role="list">
+        <li><a href="/roadmap">Roadmap</a></li>
+        <li><a href="/privacy">Privacy</a></li>
+        <li><a href="/terms">Terms</a></li>
+        <li><a href="#main">Back to top</a></li>
+      </ul>
     </div>
   </footer>
 </body>

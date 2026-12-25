@@ -1,5 +1,41 @@
 # Roadmap
 
+<!-- demoit.app/roadmap is made from the "Public roadmap" section each time the site is published.
+     Write it for visitors. Keep the four headings, and start each item like this: - **Short title.** What it means for people.
+     Shipped items start with a date: - **2026-12-24: Short title.** Everything after this section stays off the page. -->
+
+## Public roadmap
+
+### Now
+
+- **A first version for testers.** A signed app that installs normally and updates itself.
+- **Move and resize screen clips.** Place a recording anywhere in the picture, so a wide capture works in a tall video.
+- **Testing with VoiceOver.** The controls have names and keyboard equivalents, but nobody has sat down and listened to the whole app yet.
+
+### Next
+
+- **Publish from the app.** Put a tutorial online at my.demoit.app from your Mac, and choose who can see it.
+- **Fixes from testers.** What people get stuck on decides what comes after this.
+- **Smoother zooms.** Zooms cut straight in today. An eased zoom is the other choice we want to offer.
+
+### Later
+
+- **Your own look.** Save your fonts, colors, titles and caption style once, and use them in every demo.
+- **Freeze a frame.** Hold the picture while you explain it.
+- **Sign in with EXP [design].** One account for both apps.
+- **Movement for clips.** Change a clip's position and size over time. We're considering it, not promising it.
+
+### Shipped
+
+- **2026-12-24: One recording, more than one shape.** Make a vertical, horizontal or square copy of a project with the same recordings and edits.
+- **2026-12-24: Accounts and profiles.** By invitation while demo it is being tested.
+- **2026-12-23: Export with nothing else to install.** Everything demo it needs is inside the app.
+- **2026-12-23: Report a bug, suggest a feature.** Both are in the Help menu.
+- **2026-12-22: Steps and tutorial pages.** Split a recording into steps and export it as a web page.
+- **2026-12-20: Eight caption styles.** From plain to animated, with a switch that turns motion off.
+- **2026-12-19: Edit by deleting words.** Transcripts are made on your Mac, and cutting a word cuts the video.
+- **2026-12-18: Camera with the background removed.** Record yourself beside your screen, as a layer you can move.
+
 ## 0. First workflow
 
 - [x] Build a standalone portrait editor with QuickTime import, clip thumbnails and durations, playhead split and trim, reorder, independent hard-cut zooms, an approximate safe-area guide, JSON edit saves, and local MP4 export.
@@ -23,6 +59,7 @@
 
 ## Progress log
 
+- **2026-12-25 — Website: roadmap page, testers, and parts you can play with.** Owner: a roadmap page that reads the real roadmap, an "I'm interested in testing" form with basic spam filtering, a way to invite people by hand, tech requirements, more callouts and more delight. (1) `demoit.app/roadmap` is built from "Public roadmap" above. (2) `/testing` form and a private Testers page at `/account/testers` (new table in `website/migrations/0002_testers.sql`, new secret `OWNER_EMAILS`). (3) Home page: what makes demo it different, a working capture bar, a small editor with shapes and layers, the eight caption styles, a transcript whose clips close up, and what you need. Still no JavaScript. The timeline screenshots are gone; the "vertical only" wording too. Checked: the service tests, axe in Chrome with no violations on five pages (light at 1200 px, dark at 375 px), no sideways scrolling. Not checked: Safari, Firefox, VoiceOver, a real invitation email. Next: owner reviews it, then merge and add `OWNER_EMAILS`.
 - **2026-12-24 — New Project from This One, and a review before testers.** Owner: a real recording with the new recorder kept normal window buttons; the shape labels are right as they are; agreed to a second shape being its own project, made from the first. (1) File › New Project from This One…, also in the context menu of the welcome window's projects. A sheet asks for a name and a shape, and offers vertical for a wide project and horizontal for a tall one. The original is saved first, then the copy gets its own file beside it, with every edit and the same recordings, and opens. It never replaces a file. A note says that zooms, text and captions may need a look. (2) A camera take still in a corner goes to that corner's default place in the new shape. This applies to an ordinary Shape change too. (3) **Fix (data loss):** undoing back past Open put the earlier project on screen but kept the newer one's file, so autosave wrote one project over the other. Each undo step now knows its project and file. (4) **Fix:** changing Shape soon after opening could misplace camera overlays whose size hadn't been read yet. (5) A missing recording is named in the message. (6) The window buttons test and its hooks are gone; the finding is in the technical notes. Checked in a test program with generated recordings and a temporary home folder: a copy with zooms, text, captions, steps, sounds, linked and grouped overlays and effects, read back from disk and compared with the original after Change Shape; the original's file byte for byte the same apart from its own save; a name already taken; a missing recording; undo; autosave; exports of 1920 × 1080 and 1080 × 1920. The undo fix was checked against the old code, which fails. Debug, Release and `build.sh` build. Not checked: the sheet and menus in the running app, VoiceOver. The website still says vertical only. Next: owner makes a vertical copy of a real project and looks at its zooms and captions.
 - **2026-12-24 — Every view follows the video's shape, and shape labels.** Owner: show Storyboard clips in the dimensions they really are, make sure other views such as Steps follow the recording or the chosen video size, and maybe label each project and clip vertical, horizontal or square. (1) Storyboard shows each clip whole, in its own proportions, at one height per board, with the parts the video's shape cuts off dimmed. (2) Steps: wide and square videos no longer spill out of the cards or the step panel; the step's video gets the panel's width, with the screenshot under it. (3) Tutorial page: square videos have their own screenshot size, wide screenshots take the full width on phones, and the page no longer scrolls sideways on a phone at 200% text, which also affected 9:16. (4) Timeline thumbnails show whole frames at their own proportions; they were blurry crops, also in 9:16. (5) The social safe-area toggle for captions and the line in the region frame appear only for tall video. (6) Shape labels (`ShapeName`, `ShapeTag`) in the welcome window's recents, on Storyboard cards and in the inspector. Import and Open show the selected file's shape, size and length, or a count for several, and say when a clip will be cropped. Checked with generated footage in six sets (9:16, 2560 × 1662, 16:9, 1:1, two mixed) rendered offscreen, a live shape change and undo, the real file window opened on one file, and exported pages, including keyboard focus in the in-app browser. Debug, Release and `build.sh` build. Not checked: VoiceOver by ear, dragging cards, clicking between files in the file window, the owner's own projects. Undecided: projects with more than one shape. Next: owner tries Storyboard, Steps and Import with a laptop recording.
 - **2026-12-23 — Overlays are easier to grab, and Snap moved to Settings.** Owner: grabbing overlay video in the preview is hard, make it smaller by default, and show what's active; the Snapping button did nothing they could see and belongs in Settings. (1) A new camera take with its background removed is 45% of the picture's height at the default Presenter size (it scales with that setting), in the chosen corner; in 9:16 it's full width at the bottom. Existing projects don't change. (2) Click a person or overlay in the preview to select it, and drag in the same motion. See-through areas let the click through. (3) The selected overlay has a green outline and a name tag with the same name as in the timeline and inspector. If it isn't on screen at the playhead, a note says so, with Go to It. (4) Crop has its own mode with Cancel and Done, never starts from a double click, and in Fill can't leave the box empty. (5) **Fix:** in the full window ← and → never moved text or overlays, because the window took them to step frames. They now move what was last clicked in the preview. (6) Settings › General › Timeline has "Snap to nearby edges while dragging"; the toolbar button is gone. **Snapping fixes:** trimming a main clip and lifting one onto an overlay row didn't snap at all, and a camera take stuck to its own linked sound, which held small moves back. The snap line was thin yellow; it's now green with white and black edges. Checked with generated footage and real mouse and key events in an off-screen window: selection, dragging, resizing, crop, arrows, snapping on and off; preview against export in 16:9 and 9:16; Debug, Release and `app/build.sh`. Not checked: a real person cut-out, the hover outline under a real pointer, holding ⌘ while dragging, VoiceOver, Increase Contrast, Reduce Motion. Next: owner tries it with a new camera recording.
