@@ -80,7 +80,11 @@
   &__record.bar__record:hover { background: #b30045; }
 
   input:focus-visible + label { outline: 3px solid var(--focus); outline-offset: 3px; }
-  input:checked + label { border-color: $green; }
+  input:checked + label {
+    border-color: $green;
+
+    @media (forced-colors: active) { border-color: Highlight; border-width: 4px; }
+  }
 
   &__note {
     display: none;

@@ -9,6 +9,7 @@
 // Pages cross-fade into each other, where the browser can.
 @include motion-ok {
   @view-transition { navigation: auto; }
+  ::view-transition-group(root) { animation-duration: 0.2s; }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
