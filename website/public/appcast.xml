@@ -4,5 +4,14 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <title>demo it</title>
+    <item>
+      <title>0.1.0</title>
+      <pubDate>Fri, 25 Dec 2026 20:40:08 +0000</pubDate>
+      <sparkle:version>1</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://demoit.app/releases/0.1.0.html</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/tracyapps/demo-it/releases/download/v0.1.0/demo-it-0.1.0.zip" type="application/octet-stream" sparkle:edSignature="eevPvFX4tqe5j5QhvXAp+5njNAjxCGRUu6Nol4KzZNzYZL0AG9+zLPvO6FN1PfY+xj5wV47t3B6JaPpNkcekBg==" length="25956280"/>
+    </item>
   </channel>
 </rss>
