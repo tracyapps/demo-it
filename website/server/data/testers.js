@@ -3,6 +3,9 @@
 import { sendEmail } from '../lib/email.js';
 import { DAY } from '../lib/limits.js';
 
+/** The installer that invitations link to. Any version works, because the app updates itself. */
+const INSTALLER = 'https://github.com/tracyapps/demo-it/releases/download/v0.1.0/demo-it-0.1.0.dmg';
+
 const addresses = (list) => (list ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean);
 
 /** The people who can open the Testers page: the OWNER_EMAILS secret. */
@@ -40,8 +43,8 @@ export const emailInvitation = (env, email, note) => sendEmail(env, {
   text: [
     'You’re invited to test demo it, a Mac app for recording your screen and sharing it as a captioned video or a step-by-step page.',
     note,
+    `Download the app: ${INSTALLER}\nYou need a Mac with macOS 26 or later.`,
     `Make your account with this email address: ${env.SITE_ORIGIN}/account/sign-in\nThere’s no password. We email you a code each time you sign in.`,
-    'You need a Mac with macOS 26 or later.',
     'If you weren’t expecting this, you can ignore it.',
   ].filter(Boolean).join('\n\n'),
 });

@@ -20,7 +20,7 @@ After that, use `DEMOIT_NOTARY=DEMOIT-NOTARY scripts/package.sh`.
 2. Write what's new in `docs/releases/0.2.html`. People see it in the update window, so keep it short, and give it a heading, a `lang` and a title. Start from a copy of the last one: it links `/css/release-notes.css`, because the site blocks styles written inside a page.
 3. Run `scripts/package.sh`. It builds, signs and notarizes the app through the Apple account in Xcode, then makes the installer, `build/releases/0.2/demo-it-0.2.dmg`, with the app beside it. It takes a few minutes. Doing it by hand in Xcode (**Product › Archive**, **Distribute App › Direct Distribution**, then export) gives the same app.
 4. Run `scripts/release.sh "build/releases/0.2/demo it.app"`. It checks the app, zips it, signs the update and adds it to the update list. macOS asks to use your Sparkle key the first time: enter your Mac's password and choose **Always Allow**. It doesn't publish anything.
-5. On GitHub, make a release named `v0.2` and attach the zip and the installer. Updates use the zip; new people use the installer.
+5. On GitHub, make a release named `v0.2` and attach the zip and the installer. Updates use the zip; new people use the installer. Invitations link to the 0.1.0 installer, which updates itself; to send people straight to the new one, change `INSTALLER` in `website/server/data/testers.js`.
 6. Commit and push. The website publishes the new update list.
 7. Open the previous version and choose **demo it › Check for Updates**.
 
