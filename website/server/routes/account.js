@@ -3,6 +3,7 @@
 import { Hono } from 'hono';
 import { deletePost, newLink, ownPost, postAddress, postsBy, savePost, sendFile, sendPostFile, storageUsed } from '../data/posts.js';
 import { changeUsername, deleteAccount, isPicture, profileOf, removePicture, saveDefaultVisibility, savePicture, saveProfile } from '../data/profiles.js';
+import { isOwner, waiting } from '../data/testers.js';
 import { whoIs } from '../lib/auth.js';
 import { line, lines, usernameProblem, VISIBILITIES, webAddress } from '../lib/check.js';
 import { allow, HOUR, MINUTE } from '../lib/limits.js';
@@ -10,6 +11,7 @@ import { deleteAccountPage, deletePostPage, LINK_ROWS, postPage, postsPage, prof
 import { message } from '../views/layout.js';
 import { previewPage } from '../views/people.js';
 import { goSignIn, signOut } from './sign-in.js';
+import { testers } from './testers.js';
 
 export const account = new Hono({ strict: false });
 
@@ -31,6 +33,8 @@ const DONE = {
 };
 const done = (c) => DONE[c.req.query('done')];
 
+account.route('/testers', testers); // only for the owner
+
 // MARK: - Posts
 
 account.get('/', async (c) => {
@@ -38,6 +42,7 @@ account.get('/', async (c) => {
   const profile = c.get('profile');
   return c.html(postsPage({
     profile, posts: await postsBy(env, profile.user_id), done: done(c),
+    testersWaiting: isOwner(env, c.get('user').email) ? await waiting(env) : null,
     address: (post) => (post ? !post.held && postAddress(env, profile, post) : `${env.MY_ORIGIN}/${profile.username}`),
   }));
 });

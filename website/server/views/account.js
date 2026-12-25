@@ -14,7 +14,7 @@ const held = html`<p class="notice notice--error">This is hidden from everyone b
 
 // MARK: - Your posts
 
-export const postsPage = ({ profile, posts, address, done }) => page({
+export const postsPage = ({ profile, posts, address, done, testersWaiting = null }) => page({
   title: titled('Your posts', { done }), account: profile.username, current: '/account',
   body: html`<section class="section"><div class="wrap wrap--form stack">
     <h1>Your posts</h1>
@@ -34,6 +34,8 @@ export const postsPage = ({ profile, posts, address, done }) => page({
     <h2>Your profile</h2>
     ${profile.is_public ? html`<p>Your profile is on. <a href="${address(null)}">View your profile</a></p>`
       : html`<p>Your profile is off, so nobody can see it. <a href="/account/profile">Set up your profile</a></p>`}
+    ${testersWaiting !== null && html`<h2>Testers</h2>
+      <p>${testersWaiting === 0 ? 'Nobody is waiting for an invitation.' : `${count(testersWaiting, 'person is', 'people are')} waiting for an invitation.`} <a href="/account/testers">Invite testers</a></p>`}
   </div></section>`,
 });
 

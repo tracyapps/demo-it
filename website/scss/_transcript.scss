@@ -1,4 +1,9 @@
+@use "sass:list";
+@use "sass:math";
 @use "tokens" as *;
+
+// Seconds of each piece in .transcript__clips, in order. They add up to 21.
+$clips: 1, 0.3, 3, 1.6, 5, 0.4, 3, 3.4, 1.5, 0.3, 1.5;
 
 // A small working copy of the app's transcript. No JavaScript: .transcript looks for
 // its own checked boxes with :has(), crosses the words out and swaps the length.
@@ -42,6 +47,29 @@
     margin: 0;
     outline-offset: 2px;
   }
+
+  // One piece per clip. Cut pieces shrink to nothing and the rest close up.
+  &__clips {
+    display: flex;
+    height: 2.5rem;
+
+    i {
+      @for $i from 1 through list.length($clips) {
+        &:nth-child(#{$i}) { width: math.percentage(math.div(list.nth($clips, $i), 21)); }
+      }
+      border: 1.5px solid var(--video);
+      border-radius: 0.35rem;
+      background: color-mix(in srgb, var(--video) 20%, var(--card));
+
+      @include motion-ok { transition: width 0.4s cubic-bezier(0.3, 0, 0.1, 1); }
+    }
+
+    .is-pause, .is-filler { border-style: dashed; border-color: var(--field-line); background: none; }
+    .is-filler { border-color: var(--text-track); }
+  }
+
+  &:has(#cut-pauses:checked) .is-pause.is-pause,
+  &:has(#cut-fillers:checked) .is-filler.is-filler { width: 0; border-inline-width: 0; }
 
   &__length {
     padding-block-start: 1.25rem;

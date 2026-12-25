@@ -45,15 +45,27 @@ All of this is at [dash.cloudflare.com](https://dash.cloudflare.com) and [resend
    | `AUTH_SECRET` | A long random value. In Terminal: `openssl rand -base64 32`. Changing it later signs everyone out |
    | `RESEND_API_KEY` | The key from step 3 |
    | `INVITED_EMAILS` | Who can make an account, separated by commas |
+   | `OWNER_EMAILS` | Who can open the Testers page, separated by commas. The first one gets the daily note |
 
 7. Sign in at `demoit.app/account`.
 
 ## Later
 
-- **Invite someone:** add their address to `INVITED_EMAILS`. People who already have an account don't need to stay on it.
+- **Invite someone:** use the Testers page (below). `INVITED_EMAILS` still works too. People who already have an account don't need to stay on either list.
 - **Open to everyone:** set `SIGNUPS` to `"open"`. Read the privacy and terms pages first.
 - **Let search engines in:** set `SEARCH_ENGINES` to `"on"`. That's for `my.demoit.app`; the main site has its own setting in `public/_headers`. Unlisted pages are never listed.
 - **Get reports by email:** put an address in `CONTACT_EMAIL`. It's shown on the privacy and terms pages, so use one you're happy to publish.
+
+## Testers
+
+People ask to test at `demoit.app/testing`. You invite them at `demoit.app/account/testers`, which only the addresses in `OWNER_EMAILS` can open. Everyone else gets "That page isn't here".
+
+- **Invite** lets an address make an account and, if the box is ticked, emails them. The note is a good place for a download link.
+- **Take back** stops an invitation that hasn't been used. It doesn't close an account.
+- Once a day, if someone new asked, the first address in `OWNER_EMAILS` gets one short email.
+- Requests are deleted after a year, and spam after 30 days. The privacy page says so: change both together (`server/lib/clean-up.js`).
+
+Spam filtering is in `server/lib/spam.js`: a hidden field that only robots fill in, a check that the form wasn't sent within two seconds, a limit on links, the same words from several addresses, and five requests an hour from one place. Suspicious ones go to **Probably spam** instead of being thrown away. If too much gets through, the next step is Cloudflare Turnstile. It needs JavaScript and loads from Cloudflare, so the "no scripts" lines on the site would have to change.
 
 ## Reports
 

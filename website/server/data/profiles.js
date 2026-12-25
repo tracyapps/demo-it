@@ -100,5 +100,8 @@ export async function deleteAccount(env, userId) {
   const uploads = await env.DB.prepare('SELECT r2_key, r2_upload_id FROM post_upload JOIN post ON post.id = post_id WHERE user_id = ?').bind(userId).all();
   for (const upload of uploads.results) await env.FILES.resumeMultipartUpload(upload.r2_key, upload.r2_upload_id).abort().catch(() => {});
   await deleteFiles(env, [...results.map((file) => file.r2_key), profile?.avatar_key, profile?.header_key].filter(Boolean));
-  await env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId).run();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM tester WHERE email = (SELECT email FROM user WHERE id = ?)').bind(userId),
+    env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId),
+  ]);
 }

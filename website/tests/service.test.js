@@ -17,7 +17,7 @@ const tutorial = {
 };
 
 before(async () => {
-  service = await start(8811, { STORAGE_PER_PERSON_MB: '1', VIDEO_LIMIT_MB: '2' });
+  service = await start(8811, { STORAGE_PER_PERSON_MB: '1', VIDEO_LIMIT_MB: '2', OWNER_EMAILS: 'ana@example.com' });
   ana = await service.person('ana@example.com', 'ana');
   ben = await service.person('ben@example.com', 'ben');
 });
@@ -260,16 +260,62 @@ test('links after sign-in can’t lead to another site', async () => {
   assert.equal((await me.go('/account/welcome', { form: { displayName: 'N', username: 'next-one', terms: 'yes' } })).headers.location, '/account');
 });
 
+test('asking to test: people are saved once, robots go to spam, and everyone sees the same answer', async () => {
+  const visitor = service.browser();
+  const opened = async () => /name="opened" value="([^"]+)"/.exec((await visitor.go('/testing')).text)[1];
+  const ask = (form) => visitor.go('/testing', { form: { about: '', website: '', ...form } });
+  const status = (email) => service.sql(`SELECT status FROM tester WHERE email = '${email}'`)[0]?.status;
+
+  const early = await opened();
+  assert.match((await ask({ email: 'not an address', opened: early })).text, /Enter an email address like/);
+  const fast = await ask({ email: 'fast@example.com', opened: early });
+  assert.equal(status('fast@example.com'), 'spam');
+  await new Promise((done) => setTimeout(done, 2100));
+
+  const answer = await ask({ email: 'Kim@Example.com', about: 'How to use our library catalog', opened: early });
+  assert.equal(answer.status, 200);
+  assert.equal(answer.text, fast.text);
+  assert.equal(status('kim@example.com'), 'interested');
+
+  await ask({ email: 'trap@example.com', opened: early, website: 'https://example.com' });
+  assert.equal(status('trap@example.com'), 'spam');
+  await ask({ email: 'forged@example.com', opened: `${Date.now() - 60_000}.abc` });
+  assert.equal(status('forged@example.com'), 'spam');
+  await ask({ email: 'fast@example.com', opened: early }); // a real person who was only quick the first time
+  assert.equal(status('fast@example.com'), 'interested');
+
+  assert.equal((await ask({ email: 'more@example.com', opened: early })).status, 429); // five an hour from one place
+  assert.equal(status('more@example.com'), undefined);
+});
+
+test('only the owner can open the Testers page', async () => {
+  for (const path of ['/account/testers', '/account/testers/invite', '/account/testers/remove', '/account/testers/clear-spam', '/account/testers/not-spam']) {
+    assert.equal((await ben.go(path, path.endsWith('testers') ? {} : { form: { email: 'kim@example.com' } })).status, 404, path);
+    assert.equal((await service.browser().go(path)).status, 303, path);
+  }
+  assert.doesNotMatch((await ben.go('/account')).text, /Invite testers/);
+  assert.equal(service.sql(`SELECT status FROM tester WHERE email = 'kim@example.com'`)[0].status, 'interested');
+  assert.match((await ana.go('/account')).text, /Invite testers/);
+  assert.match((await ana.go('/account/testers')).text, /How to use our library catalog/);
+});
+
 test('the daily clean-up removes what has expired and keeps the rest', async () => {
   await service.person('unfinished@example.com');
   const old = Date.now() - 8 * 86_400_000;
   service.sql(`UPDATE user SET createdAt = '${new Date(old).toISOString()}'`);
   service.sql(`UPDATE post SET ready = 0, updated_at = ${old} WHERE id = (SELECT id FROM post WHERE ready = 0 LIMIT 1)`);
+  for (const [email, status, days] of [['old-spam', 'spam', 31], ['new-spam', 'spam', 29], ['old-ask', 'interested', 366], ['new-ask', 'interested', 0]]) {
+    const time = Date.now() - days * 86_400_000;
+    service.sql(`INSERT INTO tester (email, status, created_at, updated_at) VALUES ('${email}@example.com', '${status}', ${time}, ${time})`);
+  }
   const before = service.sql('SELECT count(*) AS n FROM post')[0].n;
   await service.send(`${service.site}/cdn-cgi/handler/scheduled`);
   for (let i = 0; i < 20 && !service.log().includes('cleaned_up'); i++) await new Promise((done) => setTimeout(done, 100));
   assert.equal(service.sql(`SELECT count(*) AS n FROM user WHERE email = 'unfinished@example.com'`)[0].n, 0);
   assert.equal(service.sql(`SELECT count(*) AS n FROM user WHERE email = 'ana@example.com'`)[0].n, 1);
+  assert.deepEqual(service.sql(`SELECT email FROM tester WHERE email LIKE '%-spam@%' OR email LIKE '%-ask@%' ORDER BY email`).map((t) => t.email), ['new-ask@example.com', 'new-spam@example.com']);
+  for (let i = 0; i < 20 && !service.log().includes('Email to ana@example.com: 3 new people'); i++) await new Promise((done) => setTimeout(done, 100));
+  assert.match(service.log(), /Email to ana@example.com: 3 new people want to test demo it/);
   assert.equal(service.sql('SELECT count(*) AS n FROM post')[0].n, before - 1);
 });
 
@@ -294,14 +340,28 @@ test('deleting an account removes everything, and needs a recent sign-in', async
 });
 
 test('while accounts are by invitation, others get no code and can’t tell', async () => {
-  const closed = await start(8812, { SIGNUPS: 'invite', INVITED_EMAILS: 'Friend@example.com, two@example.com' });
+  const closed = await start(8812, { SIGNUPS: 'invite', INVITED_EMAILS: 'Friend@example.com, two@example.com', OWNER_EMAILS: 'friend@example.com' });
   try {
     const stranger = closed.browser();
     assert.equal((await stranger.go('/account/sign-in', { form: { email: 'stranger@example.com' } })).headers.location, '/account/code');
-    await closed.person('friend@example.com', 'friend');
+    const owner = await closed.person('friend@example.com', 'friend');
     assert.doesNotMatch(closed.log(), /Email to stranger/);
     assert.equal((await stranger.go('/account/code', { form: { code: '123456' } })).status, 400);
     assert.deepEqual(closed.sql('SELECT email FROM user'), [{ email: 'friend@example.com' }]);
+
+    // Inviting from the Testers page sends one email, lets them in, and can be taken back.
+    const invite = () => owner.go('/account/testers/invite', { form: { email: 'New@example.com', note: 'Download: https://example.com/app', send: 'yes' } });
+    assert.match((await invite()).headers.location, /done=sent/);
+    assert.match((await invite()).headers.location, /done=already/);
+    assert.equal(closed.log().match(/Email to new@example.com: You’re invited/g).length, 1);
+    assert.match(closed.log(), /Download: https:\/\/example.com\/app/);
+    await owner.go('/account/testers/remove', { form: { email: 'new@example.com' } });
+    await closed.browser().go('/account/sign-in', { form: { email: 'new@example.com' } });
+    assert.doesNotMatch(closed.log(), /Email to new@example.com: \d/);
+    await owner.go('/account/testers/invite', { form: { email: 'new2@example.com' } });
+    assert.doesNotMatch(closed.log(), /Email to new2@example.com/); // the box was off
+    await closed.person('new2@example.com', 'newbie');
+    assert.match((await owner.go('/account/testers')).text, /Has an account/);
   } finally { await closed.stop(); }
 });
 

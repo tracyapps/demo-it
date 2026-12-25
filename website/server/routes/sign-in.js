@@ -3,6 +3,7 @@
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createProfile, TERMS_VERSION } from '../data/profiles.js';
+import { isInvited } from '../data/testers.js';
 import { CODE_MINUTES, getAuth, passCookies, whoIs } from '../lib/auth.js';
 import { isEmail, line, usernameProblem } from '../lib/check.js';
 import { sendEmail } from '../lib/email.js';
@@ -27,8 +28,7 @@ export const goSignIn = (c, next) => { remember(c, { next: safeNext(next) }); re
 /** Can this address get a code? */
 async function welcome(env, email) {
   if (!inviteOnly(env)) return true;
-  const invited = (env.INVITED_EMAILS ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean);
-  return invited.includes(email) || await env.DB.prepare('SELECT 1 FROM user WHERE email = ?').bind(email).first() !== null;
+  return await isInvited(env, email) || await env.DB.prepare('SELECT 1 FROM user WHERE email = ?').bind(email).first() !== null;
 }
 
 signIn.get('/sign-in', async (c) => {

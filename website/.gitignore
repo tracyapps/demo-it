@@ -1,5 +1,6 @@
-# Built from scss/ (npm run build)
+# Built by npm run build, from scss/ and docs/ROADMAP.md
 public/css/
+public/roadmap.html
 
 node_modules/
 .wrangler/
