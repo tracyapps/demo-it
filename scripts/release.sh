@@ -13,6 +13,8 @@ version="$(info CFBundleShortVersionString)"; build="$(info CFBundleVersion)"
 notes="$root/docs/releases/$version.html"
 feed="$root/website/public/appcast.xml"
 [[ -f "$notes" ]] || fail "write the release notes first, in docs/releases/$version.html."
+# The site's security rules block styles written inside the page.
+! grep -qiE "<style|style=" "$notes" || fail "take the styles out of docs/releases/$version.html and link /css/release-notes.css, as 0.1.0.html does."
 last="$(sed -n 's/.*<sparkle:version>\([0-9]*\)<.*/\1/p' "$feed" | sort -n | tail -1)"
 [[ -z "$last" || "$build" -gt "$last" ]] || fail "build $build isn't higher than the last release, $last. Use scripts/set-version.sh."
 

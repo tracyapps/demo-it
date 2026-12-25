@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/roadmap.js && sass --no-source-map --style=compressed scss/style.scss public/css/style.css",
-    "watch": "sass --watch scss/style.scss public/css/style.css",
+    "build": "node scripts/roadmap.js && sass --no-source-map --style=compressed scss/style.scss:public/css/style.css scss/release-notes.scss:public/css/release-notes.css",
+    "watch": "sass --watch scss/style.scss:public/css/style.css scss/release-notes.scss:public/css/release-notes.css",
     "database": "wrangler d1 migrations apply DB --local",
     "preview": "npm run build && npm run database && node scripts/preview.js",
     "test": "npm run build && node --test \"tests/*.test.js\"",

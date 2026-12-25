@@ -1,0 +1,19 @@
+// What's new in each version: public/releases/. The app's update window shows
+// the same pages in a small space, so this is separate from the site's own styles.
+@use "tokens" as *;
+
+body {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1rem;
+  background: var(--page);
+  color: var(--text);
+  font: 0.9375rem/1.5 var(--body);
+}
+
+h1, h2 { line-height: 1.25; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.1rem; }
+ul { padding-inline-start: 1.25rem; }
+li { margin: 0.3rem 0; }
+a { color: var(--violet-text); }
