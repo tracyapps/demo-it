@@ -64,6 +64,8 @@ struct Clip: Codable, Identifiable {
     var effects: [VideoEffect] = []
     /// Effects kept but not drawn, to compare.
     var effectsBypassed = false
+    /// Its size and place on the video. Nil fills the video, centred.
+    var placement: ClipPlacement?
     var count: Int { end - first }
     var drawnEffects: [VideoEffect] { effectsBypassed ? [] : effects.active }
 }
@@ -78,6 +80,7 @@ extension Clip {
         audio = try c.decodeIfPresent(ClipAudio.self, forKey: .audio) ?? ClipAudio()
         effects = try c.decodeIfPresent([VideoEffect].self, forKey: .effects) ?? []
         effectsBypassed = try c.decodeIfPresent(Bool.self, forKey: .effectsBypassed) ?? false
+        placement = try c.decodeIfPresent(ClipPlacement.self, forKey: .placement).flatMap { $0.isValid ? $0 : nil }
     }
 }
 
@@ -661,6 +664,8 @@ extension Color {
 struct Edit: Codable {
     /// The video's size. A new project takes it from its first recording; a file saved before this existed is 9:16.
     var canvas = VideoShape.vertical
+    /// What shows where no clip covers the video. Nil is black.
+    var background: CanvasBackground?
     /// The project's name. Nil until the first clips arrive.
     var name: String?
     var clips: [Clip] = []
@@ -703,6 +708,7 @@ struct Edit: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         canvas = try c.decodeIfPresent(VideoShape.self, forKey: .canvas) ?? .vertical
+        background = try c.decodeIfPresent(CanvasBackground.self, forKey: .background)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         clips = try c.decodeIfPresent([Clip].self, forKey: .clips) ?? []
         zooms = try c.decodeIfPresent([Zoom].self, forKey: .zooms) ?? []
@@ -855,6 +861,8 @@ struct Render {
         let frameCount: Int
         let sourceSize: CGSize
         let zoom: Zoom?
+        /// Nil when it fills the video.
+        var placement: ClipPlacement?
         var effects: [VideoEffect] = []
         /// Buffer pixels to upright pixels (both from the top left), for drawing the effects.
         var upright: CGAffineTransform = .identity
@@ -894,13 +902,16 @@ struct Render {
     /// The edit's length in frames.
     let frames: Int
     let canvas: VideoShape
+    let background: CanvasBackground?
 
     /// - Parameter muted: the Audio track is hidden, so nothing plays.
     /// - Parameter silences: spans of each source, in seconds, to leave out of the sound (the mic was muted).
     /// - Parameter cutouts: keeps where overlays without their background are solid, for picking them in the preview.
-    init(edit: Edit, muted: Bool = false, silences: [URL: SourceSilence] = [:], cutouts: CutoutShapes? = nil) async throws {
+    /// - Parameter live: keeps the frame on screen, so a clip can be moved without rebuilding the preview.
+    init(edit: Edit, muted: Bool = false, silences: [URL: SourceSilence] = [:], cutouts: CutoutShapes? = nil, live: LiveFrame? = nil) async throws {
         let canvas = edit.canvas
         self.canvas = canvas
+        background = edit.background
         let asset = AVMutableComposition()
         guard edit.count > 0, let track = asset.addMutableTrack(
             withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
@@ -908,7 +919,7 @@ struct Render {
 
         var start = 0
         var segments: [Segment] = []
-        var spans: [(first: Int, end: Int, size: CGSize, orientation: CGAffineTransform, effects: [VideoEffect], file: URL)] = []
+        var spans: [(first: Int, end: Int, size: CGSize, orientation: CGAffineTransform, effects: [VideoEffect], file: URL, placement: ClipPlacement?)] = []
         // Sound: a recording can hold several audio tracks (microphone, system audio), each kept on its own
         // composition track so they mix rather than replace each other. Each is placed by the same source
         // time as the video, so picture and sound stay together through trims, moves and splits.
@@ -960,6 +971,7 @@ struct Render {
             try await place(source, sourceStart: sourceRange.start + time(clip.first), frames: clip.count, at: start,
                             audio: clip.audio, into: &mainAudio)
             let end = start + clip.count
+            let placement = clip.drawnPlacement(on: edit.background)
             let zoomEdges = edit.zooms.flatMap { [$0.first, $0.end] }
             let edges = ([start, end] + Set(zoomEdges.filter { $0 > start && $0 < end })).sorted()
             for (first, last) in zip(edges, edges.dropFirst()) {
@@ -967,11 +979,11 @@ struct Render {
                 let from = Self.seekable(sourceRange.start + time(clip.first + first - start), in: sourceRange)
                 segments.append(Segment(file: clip.file, sourceStart: from,
                                         frameCount: last - first, sourceSize: CGRect(origin: .zero, size: size)
-                                            .applying(orientation).size, zoom: zoom,
+                                            .applying(orientation).size, zoom: zoom, placement: placement,
                                         effects: clip.drawnEffects, upright: Self.upright(size: size, orientation: orientation),
                                         age: await Self.age(at: from, in: sourceTrack)))
             }
-            spans.append((start, end, size, orientation, clip.drawnEffects, clip.file))
+            spans.append((start, end, size, orientation, clip.drawnEffects, clip.file, placement))
             start = end
         }
 
@@ -1034,17 +1046,15 @@ struct Render {
             var layers: [LayerSpec] = []
             if let span = spans.first(where: { $0.first <= first && first < $0.end }) {
                 let zoom = edit.zooms.last { $0.first <= first && first < $0.end }
-                layers.append(LayerSpec(trackID: track.trackID,
-                                        transform: Self.transform(size: span.size, orientation: span.orientation, zoom: zoom, canvas: canvas),
-                                        box: nil, effects: span.effects,
-                                        upright: Self.upright(size: span.size, orientation: span.orientation),
-                                        uprightSize: CGRect(origin: .zero, size: span.size).applying(span.orientation).size,
-                                        effectKey: span.file.path))
+                layers.append(.main(trackID: track.trackID, file: span.file, effects: span.effects,
+                                    frame: MainFrame(size: span.size, orientation: span.orientation, placement: span.placement,
+                                                     zoom: zoom, canvas: canvas, background: edit.background)))
             }
             for layer in ordered where layer.start <= first && first < layer.stop {
                 if let spec = layerSpecs[layer.id] { layers.append(spec) }
             }
-            instructions.append(LayerInstruction(timeRange: CMTimeRange(start: time(first), end: time(last)), layers: layers, cutouts: cutouts))
+            instructions.append(LayerInstruction(timeRange: CMTimeRange(start: time(first), end: time(last)), layers: layers,
+                                                 background: edit.background, cutouts: cutouts, live: live))
         }
         self.asset = asset
         var configuration = try await AVVideoComposition.Configuration(for: asset, prototypeInstruction: nil)
@@ -1086,32 +1096,62 @@ struct Render {
         return CGRect(x: (box.minX * renderSize.width).rounded(), y: (box.minY * renderSize.height).rounded(), width: w, height: h)
     }
 
-    /// How a source picture is scaled and moved to fill the output, with the zoom on it.
-    nonisolated static func framing(size: CGSize, zoom: Zoom?, canvas: VideoShape) -> (scale: CGFloat, x: CGFloat, y: CGFloat) {
+    /// How a source picture is scaled and moved on the output, with the zoom on it. Without a placement it fills the output.
+    nonisolated static func framing(size: CGSize, placement: ClipPlacement?, zoom: Zoom?, canvas: VideoShape) -> (scale: CGFloat, x: CGFloat, y: CGFloat) {
         let renderSize = canvas.size
-        let fit = max(renderSize.width / size.width, renderSize.height / size.height)
-        let fullX = (renderSize.width - size.width * fit) / 2
-        let fullY = (renderSize.height - size.height * fit) / 2
-        guard let box = zoom?.box else { return (fit, fullX, fullY) }
+        var fit = max(renderSize.width / size.width, renderSize.height / size.height)
+        var fullX = (renderSize.width - size.width * fit) / 2
+        var fullY = (renderSize.height - size.height * fit) / 2
+        if let placement {
+            let rect = placement.rect(source: size, canvas: canvas)
+            fit *= placement.scale
+            fullX = rect.minX
+            fullY = rect.minY
+        }
+        guard let on = zoomFraming(zoom, canvas: canvas) else { return (fit, fullX, fullY) }
+        return (fit * on.scale, fullX * on.scale + on.x, fullY * on.scale + on.y)
+    }
+
+    /// How a zoom scales and moves the whole picture, clips and background alike. Nil without one.
+    nonisolated static func zoomFraming(_ zoom: Zoom?, canvas: VideoShape) -> (scale: CGFloat, x: CGFloat, y: CGFloat)? {
+        guard let box = zoom?.box else { return nil }
+        let renderSize = canvas.size
         let scale = min(Zoom.maxScale, 1 / max(box.width, box.height))
         let x = min(0, max(renderSize.width * (1 - scale), renderSize.width * (0.5 - box.midX * scale)))
         let y = min(0, max(renderSize.height * (1 - scale), renderSize.height * (0.5 - box.midY * scale)))
-        return (fit * scale, fullX * scale + x, fullY * scale + y)
+        return (scale, x, y)
+    }
+
+    /// Where a placed clip's whole picture lands, in whole output pixels, for the preview and the export alike.
+    nonisolated static func placedRect(size: CGSize, placement: ClipPlacement, zoom: Zoom?, canvas: VideoShape) -> CGRect {
+        let frame = framing(size: size, placement: placement, zoom: zoom, canvas: canvas)
+        let x = frame.x.rounded(), y = frame.y.rounded()
+        return CGRect(x: x, y: y, width: max(2, (frame.x + size.width * frame.scale).rounded() - x),
+                      height: max(2, (frame.y + size.height * frame.scale).rounded() - y))
     }
 
     /// Where a point given as shares of the source picture lands in the output, with the zoom on it.
-    nonisolated static func outputPoint(source size: CGSize, x: Double, y: Double, zoom: Zoom?, canvas: VideoShape) -> CGPoint {
-        let frame = framing(size: size, zoom: zoom, canvas: canvas)
+    nonisolated static func outputPoint(source size: CGSize, x: Double, y: Double, placement: ClipPlacement?, zoom: Zoom?, canvas: VideoShape) -> CGPoint {
+        let frame = framing(size: size, placement: placement, zoom: zoom, canvas: canvas)
         return CGPoint(x: x * size.width * frame.scale + frame.x, y: y * size.height * frame.scale + frame.y)
     }
 
-    nonisolated static func transform(size: CGSize, orientation: CGAffineTransform, zoom: Zoom?, canvas: VideoShape) -> CGAffineTransform {
+    nonisolated static func transform(size: CGSize, orientation: CGAffineTransform, placement: ClipPlacement?, zoom: Zoom?, canvas: VideoShape) -> CGAffineTransform {
         let bounds = CGRect(origin: .zero, size: size).applying(orientation)
-        let frame = framing(size: bounds.size, zoom: zoom, canvas: canvas)
+        let scale: CGSize, origin: CGPoint
+        if let placement {
+            let rect = placedRect(size: bounds.size, placement: placement, zoom: zoom, canvas: canvas)
+            scale = CGSize(width: rect.width / bounds.width, height: rect.height / bounds.height)
+            origin = rect.origin
+        } else {
+            let frame = framing(size: bounds.size, placement: nil, zoom: zoom, canvas: canvas)
+            scale = CGSize(width: frame.scale, height: frame.scale)
+            origin = CGPoint(x: frame.x, y: frame.y)
+        }
         return orientation
             .concatenating(.init(translationX: -bounds.minX, y: -bounds.minY))
-            .concatenating(.init(scaleX: frame.scale, y: frame.scale))
-            .concatenating(.init(translationX: frame.x, y: frame.y))
+            .concatenating(.init(scaleX: scale.width, y: scale.height))
+            .concatenating(.init(translationX: origin.x, y: origin.y))
     }
 
     func item() -> AVPlayerItem {
@@ -1150,7 +1190,7 @@ struct Render {
         let slices = segments
         let layers = layers
         let total = frames
-        let canvas = canvas
+        let canvas = canvas, background = background
         // The sound is mixed by AVFoundation with the same volumes and fades the preview plays,
         // then laid under the picture FFmpeg makes.
         var sound: URL?
@@ -1166,11 +1206,11 @@ struct Render {
         }
         defer { if let sound { try? FileManager.default.removeItem(at: sound) } }
         try await Task.detached(priority: .userInitiated) {
-            try Self.encode(slices, canvas: canvas, layers: layers, overlays: overlays, captions: captions, marks: inputs, sound: sound, total: total, to: url)
+            try Self.encode(slices, canvas: canvas, background: background, layers: layers, overlays: overlays, captions: captions, marks: inputs, sound: sound, total: total, to: url)
         }.value
     }
 
-    nonisolated private static func encode(_ segments: [Segment], canvas: VideoShape, layers: [LayerSegment], overlays: [Overlay], captions: [Overlay] = [],
+    nonisolated private static func encode(_ segments: [Segment], canvas: VideoShape, background: CanvasBackground?, layers: [LayerSegment], overlays: [Overlay], captions: [Overlay] = [],
                                            marks: [InputMark], sound: URL? = nil, total: Int = 0, to url: URL) throws {
         let manager = FileManager.default
         // The copy inside the app comes first. Homebrew's is only for builds made without it.
@@ -1186,10 +1226,12 @@ struct Render {
 
         // Anything drawn over the clips means a second pass, so the first one is kept close to lossless.
         let plain = overlays.isEmpty && layers.isEmpty && marks.isEmpty && captions.isEmpty
+        // What shows after the main clips end, under whatever plays on.
+        let empty = background?.fill ?? "black"
         var playlist = ""
         for (index, segment) in segments.enumerated() {
             let name = "segment-\(index).mp4"
-            let frame = framing(size: segment.sourceSize, zoom: segment.zoom, canvas: canvas)
+            let frame = framing(size: segment.sourceSize, placement: nil, zoom: segment.zoom, canvas: canvas)
             let width = Int(ceil(segment.sourceSize.width * frame.scale / 2)) * 2
             let height = Int(ceil(segment.sourceSize.height * frame.scale / 2)) * 2
             let x = Int(max(0, -frame.x).rounded())
@@ -1197,7 +1239,10 @@ struct Render {
             // An effects copy starts with the right picture already.
             let (seconds, timing) = segment.effects.isEmpty ? seek(segment.sourceStart, age: segment.age) : seek(.zero, age: 0)
             // tpad holds the last picture when the sound runs on past the screen's last change.
-            let filter = "\(timing),tpad=stop_mode=clone:stop=\(segment.frameCount),scale=\(width):\(height):flags=lanczos,crop=\(canvas.width):\(canvas.height):\(x):\(y),setsar=1"
+            let hold = "\(timing),tpad=stop_mode=clone:stop=\(segment.frameCount)"
+            let fill = "scale=\(width):\(height):flags=lanczos,crop=\(canvas.width):\(canvas.height):\(x):\(y)"
+            let filter = segment.placement.map { Self.placedFilter(segment, $0, hold: hold, fill: fill, canvas: canvas, background: background) }
+                ?? "\(hold),\(fill),setsar=1"
             var source = segment.file.path
             if !segment.effects.isEmpty {
                 // Effects are drawn by Core Image into an upright copy of just this stretch, then framed as usual.
@@ -1224,11 +1269,11 @@ struct Render {
             var inputs: [String] = ["-i", joined.lastPathComponent]
             var graph: [String] = []
             var last = "0:v"
-            // An overlay that runs past the main clips plays over black.
+            // An overlay that runs past the main clips plays over the background color.
             let mainFrames = segments.reduce(0) { $0 + $1.frameCount }
             let extra = (layers.map { $0.start + $0.frameCount }.max() ?? 0) - mainFrames
             if extra > 0 {
-                graph.append("[0:v]tpad=stop_mode=add:stop=\(extra):color=black[base]")
+                graph.append("[0:v]tpad=stop_mode=add:stop=\(extra):color=\(empty)[base]")
                 last = "base"
             }
             var input = 0
@@ -1383,11 +1428,11 @@ struct Render {
         if let sound {
             // Picture as made; sound as AAC at 48 kHz, padded with silence if the picture runs longer.
             let muxed = work.appendingPathComponent("with-sound.mp4")
-            // Sound that runs past the picture (narration over the end) plays over black.
+            // Sound that runs past the picture (narration over the end) plays over the background color.
             let pictureFrames = max(segments.reduce(0) { $0 + $1.frameCount }, layers.map { $0.start + $0.frameCount }.max() ?? 0)
             let pad = total - pictureFrames
             let video: [String] = pad > 0
-                ? ["-vf", "tpad=stop_mode=add:stop=\(pad):color=black"] + h264(.final)
+                ? ["-vf", "tpad=stop_mode=add:stop=\(pad):color=\(empty)"] + h264(.final)
                 : ["-c:v", "copy"]
             try ffmpeg(executable, directory: work, arguments: [
                 "-i", temporary.lastPathComponent, "-i", sound.path, "-map", "0:v:0", "-map", "1:a:0"] + video + [
@@ -1401,6 +1446,50 @@ struct Render {
         } else {
             try manager.moveItem(at: temporary, to: url)
         }
+    }
+
+    /// A placed clip's own filter: its picture at its size, cut to the output, on the background.
+    /// `hold` is the clip's frames, `fill` the framing that fills the output, for a blurred background.
+    nonisolated private static func placedFilter(_ segment: Segment, _ placement: ClipPlacement, hold: String, fill: String,
+                                                 canvas: VideoShape, background: CanvasBackground?) -> String {
+        let size = segment.sourceSize
+        let output = CGRect(origin: .zero, size: canvas.size)
+        let rect = placedRect(size: size, placement: placement, zoom: segment.zoom, canvas: canvas)
+        let shown = rect.intersection(output)
+        let color = background?.fill ?? "black"
+        let whole = "\(canvas.width):\(canvas.height)"
+        let blurred = background?.kind == .blur
+        let cutout = segment.effects.cutsOut
+        // Every step keeps full color detail and exact pixels: the default rounds positions to even ones.
+        let format = cutout ? "yuva444p" : "yuv444p"
+        var picture: String?
+        if shown.width >= 1, shown.height >= 1 {
+            // Far zoomed in, only the part that shows is scaled, so the picture never gets too big to hold.
+            var part = CGRect(origin: .zero, size: size), before = "", target = rect
+            if rect.width * rect.height > 40_000_000 {
+                let kx = rect.width / size.width, ky = rect.height / size.height
+                let x0 = max(0, ((shown.minX - rect.minX) / kx / 2).rounded(.down) * 2 - 8), y0 = max(0, ((shown.minY - rect.minY) / ky / 2).rounded(.down) * 2 - 8)
+                let x1 = min(size.width, ((shown.maxX - rect.minX) / kx).rounded(.up) + 8), y1 = min(size.height, ((shown.maxY - rect.minY) / ky).rounded(.up) + 8)
+                part = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+                before = "crop=\(Int(part.width)):\(Int(part.height)):\(Int(part.minX)):\(Int(part.minY)):exact=1,"
+                let left = (rect.minX + part.minX * kx).rounded(), top = (rect.minY + part.minY * ky).rounded()
+                target = CGRect(x: left, y: top, width: (rect.minX + part.maxX * kx).rounded() - left, height: (rect.minY + part.maxY * ky).rounded() - top)
+            }
+            picture = "\(before)scale=\(Int(target.width)):\(Int(target.height)):flags=lanczos,format=\(format),"
+                + "crop=\(Int(shown.width)):\(Int(shown.height)):\(Int(shown.minX - target.minX)):\(Int(shown.minY - target.minY)):exact=1"
+        }
+        let at = "\(Int(shown.minX.isFinite ? shown.minX : 0)):\(Int(shown.minY.isFinite ? shown.minY : 0))"
+        if !blurred, !cutout, let picture { return "\(hold),\(picture),pad=\(whole):\(at):color=\(color),setsar=1" }
+        // The blurred copy isn't needed where the picture covers it.
+        if !cutout, shown == output, let picture { return "\(hold),\(picture),setsar=1" }
+        let back: String
+        if let background, blurred {
+            back = "\(fill),format=yuv444p,gblur=sigma=\(background.sigma(canvas))"
+        } else {
+            back = "scale=\(whole),format=yuv444p,drawbox=x=0:y=0:w=iw:h=ih:color=\(color):t=fill"
+        }
+        guard let picture else { return "\(hold),\(back),setsar=1" }
+        return "\(hold),split[p0][p1];[p0]\(back)[back];[p1]\(picture)[front];[back][front]overlay=\(at):format=yuv444,setsar=1"
     }
 
     private enum Quality { case working, final }

@@ -93,19 +93,33 @@ struct ShapeName: Equatable {
 }
 
 /// How much of a recording shows when it fills a video of another shape: its middle, with the sides or the top and
-/// bottom cut off.
+/// bottom cut off. Or, for a clip placed by hand, the part that's on the video.
 struct ShapeCrop: Equatable {
     /// The part that shows, as shares of the recording.
-    let width: CGFloat
-    let height: CGFloat
+    let shown: CGRect
 
     init(source: CGFloat, video: CGFloat) {
-        width = min(1, video / source)
-        height = min(1, source / video)
+        let width = min(1, video / source), height = min(1, source / video)
+        shown = CGRect(x: (1 - width) / 2, y: (1 - height) / 2, width: width, height: height)
     }
+
+    init(source: CGSize, placement: ClipPlacement?, canvas: VideoShape) {
+        if let placement { self.init(shown: placement.visible(source: source, canvas: canvas)) }
+        else { self.init(source: source.width / source.height, video: canvas.aspect) }
+    }
+
+    private init(shown: CGRect) { self.shown = shown }
+
     /// Under 2% is rounding, not something anyone would see.
-    var isVisible: Bool { min(width, height) < 0.98 }
-    var edges: String { width < height ? "sides" : "top and bottom" }
+    var isVisible: Bool { min(shown.width, shown.height) < 0.98 }
+    /// The edges cut off, in words: "sides", "left side and top".
+    var edges: String {
+        let left = shown.minX > 0.005, right = shown.maxX < 0.995, top = shown.minY > 0.005, bottom = shown.maxY < 0.995
+        let across = left && right ? "sides" : left ? "left side" : right ? "right side" : nil
+        let down = top && bottom ? "top and bottom" : top ? "top" : bottom ? "bottom" : nil
+        if let across, let down { return "\(across)\(top && bottom ? ", " : " and ")\(down)" }
+        return across ?? down ?? "edges"
+    }
 }
 
 /// A shape's name with a small outline in that shape. The exact size is in the tooltip and for VoiceOver.
@@ -146,8 +160,8 @@ extension Edit {
     var hasNoContent: Bool { clips.isEmpty && layers.isEmpty && texts.isEmpty && sounds.isEmpty }
 
     /// Changes the video's shape and moves what's on it to suit: zooms stay on the same part of the
-    /// recording, and overlays and text keep their size and stay on the picture. A camera take still where it landed,
-    /// in a corner, goes where a new one would land in the new shape.
+    /// recording, clips placed by hand keep showing the same part of it, and overlays and text keep their size and
+    /// stay on the picture. A camera take still where it landed, in a corner, goes where a new one would land in the new shape.
     @MainActor
     mutating func reshape(to new: VideoShape, sourceSize: (URL) -> CGSize?) {
         let old = canvas
@@ -159,10 +173,17 @@ extension Edit {
             // A zoom's box is in shares of the picture, which shows a different part of the source now.
             guard let clip = clip(at: zooms[i].first), let source = sourceSize(clip.file) else { continue }
             let box = zooms[i].box
-            let a = Render.framing(size: source, zoom: nil, canvas: old), b = Render.framing(size: source, zoom: nil, canvas: new)
+            let a = Render.framing(size: source, placement: clip.placement, zoom: nil, canvas: old)
+            let b = Render.framing(size: source, placement: clip.placement?.reshaped(source: source, from: old, to: new), zoom: nil, canvas: new)
             let x = ((box.midX * old.size.width - a.x) / a.scale * b.scale + b.x) / new.size.width
             let y = ((box.midY * old.size.height - a.y) / a.scale * b.scale + b.y) / new.size.height
             zooms[i].box = Zoom.fitted(CGRect(x: x - box.width / 2, y: y - box.height / 2, width: box.width, height: box.height))
+        }
+
+        // After the zooms, which follow both the old and the new placement.
+        for i in clips.indices {
+            guard let placement = clips[i].placement, let source = sourceSize(clips[i].file) else { continue }
+            clips[i].placement = placement.reshaped(source: source, from: old, to: new)
         }
 
         let presenter = PresenterStyle.current
@@ -269,7 +290,7 @@ struct VideoShapePicker: View {
         }
         .accessibilityLabel("Video shape")
         .accessibilityValue(selection.spoken)
-        .help("The shape and size of the finished video. Recordings fill it, so a different shape crops their edges.")
+        .help("The shape and size of the finished video. Recordings fill it, so a different shape crops their edges. Select a clip to choose what shows.")
     }
 }
 

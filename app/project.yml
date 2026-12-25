@@ -53,6 +53,8 @@ targets:
       - path: Feedback.swift
       - path: VideoShape.swift
       - path: ProjectCopy.swift
+      - path: ClipPlacement.swift
+      - path: ClipStage.swift
       - path: OverlayPicking.swift
       # Made by app/ffmpeg/build.sh and not in Git. Run that once before the first build.
       - path: ffmpeg/bin/ffmpeg

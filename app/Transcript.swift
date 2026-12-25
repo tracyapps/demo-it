@@ -1018,7 +1018,8 @@ extension EditorModel {
             let p = edit.start(of: a) + edit.clips[a].count
             edit.rippleOpen(at: p, length: grow)
             edit.clips[a].end = target
-            if joins, let b, edit.clips[a].end >= edit.clips[b].first {
+            // Joined back into one, unless they've been placed differently since.
+            if joins, let b, edit.clips[a].end >= edit.clips[b].first, edit.clips[a].placement == edit.clips[b].placement {
                 let tail = edit.clips[b]
                 edit.clips[a].end = tail.end
                 edit.clips[a].audio.fadeOut = tail.audio.fadeOut

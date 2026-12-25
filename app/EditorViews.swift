@@ -458,7 +458,8 @@ struct PreviewColumn: View {
                     model.previewPan = clampedPan(CGSize(width: start.width + move.width, height: start.height + move.height), size: size, area: area)
                 }
                 ZStack {
-                    PreviewSurface(model: model, size: size, zoomed: zoomed, pan: drag)
+                    ClipOutside(model: model, stage: model.stage, size: size).offset(pan)
+                    PreviewSurface(model: model, stage: model.stage, size: size, zoomed: zoomed, pan: drag)
                         .frame(width: size.width, height: size.height)
                         .clipShape(.rect(cornerRadius: zoomed ? 0 : 14))
                         .overlay(RoundedRectangle(cornerRadius: zoomed ? 0 : 14)
@@ -636,6 +637,7 @@ struct PreviewNotes: View {
 
 struct PreviewSurface: View {
     @ObservedObject var model: EditorModel
+    @ObservedObject var stage: ClipStage
     let size: CGSize
     /// Bigger than its area, so a drag on nothing moves the view.
     var zoomed = false
@@ -663,6 +665,8 @@ struct PreviewSurface: View {
     @State private var origin = CGPoint.zero
     private struct Press {
         var target: UUID?
+        /// The main clip, when it's selected.
+        var clip: UUID?
         var began = false
         var blocked = false
     }
@@ -678,11 +682,13 @@ struct PreviewSurface: View {
         ZStack(alignment: .topLeading) {
             Color.black
             PlayerSurface(player: model.player)
+            LiveSurface(stage: stage).opacity(stage.showing ? 1 : 0).allowsHitTesting(false).accessibilityHidden(true)
             if model.guide { SafeAreaGuide(canvas: model.edit.canvas, size: size) }
             framingBox
-            InputMarksView(model: model, size: size)
+            InputMarksView(model: model, size: size, draft: stage.draft)
             pickSurface
             layerBoxes
+            clipElement
             layerElements
             if model.tool == .text && !model.locked.contains(.text) {
                 // Text tool: click the picture to put new text there, starting at the playhead.
@@ -866,7 +872,7 @@ struct PreviewSurface: View {
     private var pickPointer: PointerStyle? {
         if model.croppingLayer != nil { return .grabIdle }
         if hovered != nil { return model.inactive(.video) ? LockedCursor.style : .grabIdle }
-        if let pointer, !model.inactive(.video), inSelectedBox(pointer) { return .grabIdle }
+        if let pointer, !model.inactive(.video), inSelectedBox(pointer) || selectedClip(at: pointer) != nil { return .grabIdle }
         return zoomed ? .grabIdle : nil
     }
 
@@ -917,7 +923,8 @@ struct PreviewSurface: View {
                 // The empty part of the selected overlay's box still moves it, but a click there is a click on nothing.
                 press = Press(target: model.edit.layers[i].id)
             } else {
-                press = Press()
+                // The first click on a recording only selects it, so one that fills the video isn't moved by accident.
+                press = Press(clip: selectedClip(at: p))
             }
         }
         guard var now = press, !now.blocked else { return }
@@ -932,11 +939,15 @@ struct PreviewSurface: View {
                     // One motion: the press picks it and the drag moves it. (⌘ here places freely, so it doesn't add to the selection.)
                     model.setSelection(.layer(id), extra: model.isSelected(.layer(id)) ? model.selectedSet : model.groupMates(of: .layer(id)))
                 }
+            } else if now.clip != nil, model.inactive(.video) {
+                now.blocked = true
+                model.noteInactive(.video)
             }
             press = now
             hovered = nil
             guard !now.blocked else { return }
         }
+        if let clip = now.clip.flatMap({ id in model.edit.clips.first { $0.id == id } }) { moveClip(clip, by: value.translation); return }
         guard let id = now.target else { pan(value.translation); return }
         guard let layer = model.edit.layers.first(where: { $0.id == id }) else { return }
         model.croppingLayer == id ? panCrop(layer, by: value.translation) : moveLayer(layer, by: value.translation)
@@ -948,7 +959,7 @@ struct PreviewSurface: View {
         defer { updateHover() }
         guard let was, !was.blocked else { return }
         if was.began {
-            if let id = was.target { commitLayer(id) } else { pan(nil) }
+            if let id = was.target { commitLayer(id) } else if was.clip != nil { stage.commit(); takeKeys() } else { pan(nil) }
             return
         }
         guard model.croppingLayer == nil else { return }
@@ -960,7 +971,14 @@ struct PreviewSurface: View {
         guard let id = pick(p) else {
             // ⇧ and ⌘ add to a selection, so a near miss with them keeps it.
             let adding = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
-            if !adding, model.selection != nil {
+            if !adding, let i = clipHere(at: p) {
+                guard !model.inactive(.video) else { model.noteInactive(.video); return }
+                let id = model.edit.clips[i].id
+                if model.selection != .clip(id) {
+                    model.select(.clip(id))
+                    AccessibilityNotification.Announcement("Clip \(i + 1) selected").post()
+                }
+            } else if !adding, model.selection != nil {
                 model.selection = nil
                 AccessibilityNotification.Announcement("Nothing selected").post()
             }
@@ -969,6 +987,60 @@ struct PreviewSurface: View {
         guard !model.inactive(.video) else { model.noteInactive(.video); return }
         model.select(.layer(id))
         if model.selection == .layer(id) { model.announceSelection(id) }
+    }
+
+    // MARK: The main clip
+
+    /// The main clip at a point of the preview, if its picture is there.
+    private func clipHere(at p: CGPoint) -> Int? {
+        guard let i = model.mainClipHere, !model.hidden.contains(.video), let map = StageMap(model, clip: model.edit.clips[i], size: size),
+              map.rect(model.placement(of: model.edit.clips[i])).contains(p) else { return nil }
+        return i
+    }
+
+    private func selectedClip(at p: CGPoint) -> UUID? {
+        guard let i = clipHere(at: p), model.selection == .clip(model.edit.clips[i].id) else { return nil }
+        return model.edit.clips[i].id
+    }
+
+    private func moveClip(_ clip: Clip, by t: CGSize) {
+        guard let map = StageMap(model, clip: clip, size: size) else { return }
+        let free = NSEvent.modifierFlags.contains(.command)
+        withoutAnimation {
+            stage.drag(clip) { start, source, canvas in
+                start.moved(by: map.pixels(t), snap: free ? 0 : map.pixels(8), source: source, canvas: canvas)
+            }
+        }
+    }
+
+    /// The recording under everything else, so VoiceOver can find, pick, move and resize it.
+    @ViewBuilder private var clipElement: some View {
+        if let i = model.mainClipHere, let map = StageMap(model, clip: model.edit.clips[i], size: size) {
+            let clip = model.edit.clips[i], id = clip.id
+            let box = map.rect(model.placement(of: clip)).intersection(CGRect(origin: .zero, size: size))
+            let selected = model.isSelected(.clip(id))
+            Color.clear
+                .frame(width: max(1, box.isNull ? 1 : box.width), height: max(1, box.isNull ? 1 : box.height))
+                .accessibilityElement()
+                .accessibilityLabel("Clip \(i + 1), recording")
+                .accessibilityValue(model.placementValue(clip))
+                .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+                .accessibilityHint(selected ? "The arrow keys move it" : "Selects it")
+                .accessibilityAction { model.moveClipInPreview(id) }
+                .accessibilityActions {
+                    Button("Move left 10 pixels") { model.nudgeClip(id, dx: -10, dy: 0) }
+                    Button("Move right 10 pixels") { model.nudgeClip(id, dx: 10, dy: 0) }
+                    Button("Move up 10 pixels") { model.nudgeClip(id, dx: 0, dy: -10) }
+                    Button("Move down 10 pixels") { model.nudgeClip(id, dx: 0, dy: 10) }
+                    Button("Make larger") { model.scaleClip(id, by: 0.1) }
+                    Button("Make smaller") { model.scaleClip(id, by: -0.1) }
+                    Button("Fill video") { model.place(id, .fill) }
+                    Button("Fit in video") { model.place(id, .fit) }
+                }
+                .position(x: box.isNull ? 0 : box.midX, y: box.isNull ? 0 : box.midY)
+                .allowsHitTesting(false)
+                .accessibilitySortPriority(-1000)
+        }
     }
 
     /// A box in shares of the frame, in the preview's points.
@@ -998,6 +1070,9 @@ struct PreviewSurface: View {
                     let now = draft(layer)
                     outline(layer, draft: now, selected: true)
                     if !model.inactive(.video) { handles(layer, draft: now) }
+                }
+                if let i = model.mainClipHere, model.selection == .clip(model.edit.clips[i].id) {
+                    ClipBox(model: model, stage: stage, index: i, size: size, onHandle: { overHandle = $0; updateHover() }, takeKeys: takeKeys)
                 }
             }
         }
@@ -1076,9 +1151,13 @@ struct PreviewSurface: View {
 
     /// Whether the selected overlay has a handle in the picture's bottom right corner, where the guide's button is.
     private var cornerHandleInUse: Bool {
-        guard model.tool != .framing, !model.inactive(.video), let i = model.selectedLayer, model.isOnScreen(model.edit.layers[i]) else { return false }
-        let now = draft(model.edit.layers[i])
+        guard model.tool != .framing, !model.inactive(.video) else { return false }
         let corner = CGRect(x: size.width - 48, y: size.height - 48, width: 48, height: 48)
+        if let i = model.mainClipHere, model.selection == .clip(model.edit.clips[i].id), let map = StageMap(model, clip: model.edit.clips[i], size: size) {
+            return ClipBox.corners(map.rect(model.placement(of: model.edit.clips[i])), in: size).values.contains { corner.contains($0) }
+        }
+        guard let i = model.selectedLayer, model.isOnScreen(model.edit.layers[i]) else { return false }
+        let now = draft(model.edit.layers[i])
         return Self.handleCentres(rect(now.box), rotation: now.rotation, in: size).values.contains { corner.contains($0) }
     }
 
@@ -1382,7 +1461,7 @@ struct PreviewSurface: View {
         }
     }
 
-    private static let handles: [CGPoint] = [
+    static let handles: [CGPoint] = [
         CGPoint(x: -1, y: -1), CGPoint(x: 0, y: -1), CGPoint(x: 1, y: -1), CGPoint(x: 1, y: 0),
         CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1), CGPoint(x: -1, y: 1), CGPoint(x: -1, y: 0),
     ]
@@ -1408,7 +1487,7 @@ struct PreviewSurface: View {
             .accessibilityHidden(true)
     }
 
-    private static func position(_ hx: CGFloat, _ hy: CGFloat) -> FrameResizePosition {
+    static func position(_ hx: CGFloat, _ hy: CGFloat) -> FrameResizePosition {
         switch (hx, hy) {
         case (-1, -1): .topLeading
         case (0, -1): .top
@@ -1543,7 +1622,7 @@ struct PreviewSurface: View {
         }
     }
 
-    /// Arrow keys move the selected text 1 output pixel, or 10 with ⇧, while the preview has focus.
+    /// Arrow keys move the selected text, overlay or clip 1 output pixel, or 10 with ⇧, while the preview has focus.
     private func nudgeText(_ press: KeyPress) -> KeyPress.Result {
         guard model.previewTakesArrows else { return .ignored }
         if let i = model.selectedLayer {
@@ -1553,6 +1632,17 @@ struct PreviewSurface: View {
             case .rightArrow: nudgeLayer(i, dx: step, dy: 0)
             case .upArrow: nudgeLayer(i, dx: 0, dy: -step)
             case .downArrow: nudgeLayer(i, dx: 0, dy: step)
+            default: return .ignored
+            }
+            return .handled
+        }
+        if case .clip(let id) = model.selection {
+            let step: CGFloat = press.modifiers.contains(.shift) ? 10 : 1
+            switch press.key {
+            case .leftArrow: model.nudgeClip(id, dx: -step, dy: 0)
+            case .rightArrow: model.nudgeClip(id, dx: step, dy: 0)
+            case .upArrow: model.nudgeClip(id, dx: 0, dy: -step)
+            case .downArrow: model.nudgeClip(id, dx: 0, dy: step)
             default: return .ignored
             }
             return .handled
@@ -1607,6 +1697,7 @@ struct PreviewSurface: View {
         }
         .disabled(model.edit.clips.isEmpty)
         previewOverlayItems
+        if let i = model.mainClipHere, !model.inactive(.video) { PositionMenu(model: model, id: model.edit.clips[i].id, title: "Clip \(i + 1) Position") }
         if case .text = model.selection {
             Button("Center Text Across") {
                 if let i = model.selectedText { model.change { $0.texts[i].x = 0.5 } }
@@ -2229,6 +2320,7 @@ struct ClipInspector: View {
             Text("\(clock(frames: clip.first)) – \(clock(frames: clip.end)) of \(clock(frames: model.sourceLength(clip)))")
                 .font(.system(size: 11).monospacedDigit())
         }
+        if let size = model.sourceSize(clip.file) { PositionSection(model: model, clip: clip, source: size) }
         InspectorSection("Length") {
             HStack {
                 Button("Trim Start Here") { model.trimClip(startEdge: true) }.help("Trim the clip's start to the playhead")
@@ -2460,6 +2552,7 @@ struct ProjectSummary: View {
             }
         } else {
             VideoShapePicker(model: model, selection: Binding(get: { model.edit.canvas }, set: { model.setShape($0) }))
+            BackgroundControls(model: model)
             LabeledContent("Zooms", value: "\(model.edit.zooms.count)")
             LabeledContent("Text", value: "\(model.edit.texts.count)")
             LabeledContent("Clicks and shortcuts", value: "\(model.placedEvents.count)")
@@ -2558,10 +2651,11 @@ struct StoryboardCard: View {
         let aspect = Self.aspect(clip, model)
         let width = min(maxWidth, height * aspect)
         let picture = CGSize(width: width, height: width / aspect)
-        let crop = ShapeCrop(source: aspect, video: model.edit.canvas.aspect)
+        let crop = source.map { ShapeCrop(source: $0, placement: clip.placement, canvas: model.edit.canvas) } ?? ShapeCrop(source: aspect, video: model.edit.canvas.aspect)
         let label: String = "Clip \(index + 1), \(spoken(frames: clip.count))" + (source.map { ", " + ShapeName($0).spoken } ?? "")
-        let cropHelp: String = crop.isVisible ? "The dimmed \(crop.edges) fall outside the video's shape, \(model.edit.canvas.name.text)" : ""
-        let cropValue: String = crop.isVisible ? "The video's shape cuts off its \(crop.edges)" : ""
+        let cropHelp: String = crop.isVisible ? clip.placement == nil ? "The dimmed \(crop.edges) fall outside the video's shape, \(model.edit.canvas.name.text)"
+            : "The dimmed parts fall outside the video" : ""
+        let cropValue: String = crop.isVisible ? clip.placement == nil ? "The video's shape cuts off its \(crop.edges)" : "The video cuts off its \(crop.edges)" : ""
         card(picture: picture, crop: crop, source: source)
         .frame(width: max(104, picture.width))
         .padding(8)
@@ -2590,6 +2684,7 @@ struct StoryboardCard: View {
         .contextMenu {
             Button("Move Earlier") { model.moveClip(clip.id, to: index - 1) }.disabled(index == 0)
             Button("Move Later") { model.moveClip(clip.id, to: index + 1) }.disabled(index == model.edit.clips.count - 1)
+            PositionMenu(model: model, id: clip.id)
             Button("Delete", role: .destructive) { model.selection = .clip(clip.id); model.deleteSelection() }
         }
         .help(cropHelp)
@@ -2622,23 +2717,24 @@ struct StoryboardCard: View {
     }
 }
 
-/// Dims the parts of a recording that the video's shape cuts off.
+/// Dims the parts of a recording that fall outside the video.
 struct CroppedEdges: View {
     let crop: ShapeCrop
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let shown = CGRect(x: size.width * (1 - crop.width) / 2, y: size.height * (1 - crop.height) / 2,
-                               width: size.width * crop.width, height: size.height * crop.height)
+            let shown = CGRect(x: size.width * crop.shown.minX, y: size.height * crop.shown.minY,
+                               width: size.width * crop.shown.width, height: size.height * crop.shown.height)
             Path { $0.addRect(CGRect(origin: .zero, size: size)); $0.addRect(shown) }
                 .fill(.black.opacity(0.4), style: FillStyle(eoFill: true))
             // The line keeps the edge visible on a dark recording.
             Path { path in
-                if crop.width < crop.height {
-                    for x in [shown.minX, shown.maxX] { path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: size.height)) }
-                } else {
-                    for y in [shown.minY, shown.maxY] { path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y)) }
+                for x in [shown.minX, shown.maxX] where x > 0.5 && x < size.width - 0.5 {
+                    path.move(to: CGPoint(x: x, y: shown.minY)); path.addLine(to: CGPoint(x: x, y: shown.maxY))
+                }
+                for y in [shown.minY, shown.maxY] where y > 0.5 && y < size.height - 0.5 {
+                    path.move(to: CGPoint(x: shown.minX, y: y)); path.addLine(to: CGPoint(x: shown.maxX, y: y))
                 }
             }
             .stroke(.white.opacity(0.7), lineWidth: 1)
@@ -2858,6 +2954,15 @@ struct DemoItCommands: Commands {
             }
             .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             Divider()
+            Menu("Clip Position") {
+                Button("Fill Video") { if let i = model.selectedClip { model.place(model.edit.clips[i].id, .fill) } }
+                Button("Fit in Video") { if let i = model.selectedClip { model.place(model.edit.clips[i].id, .fit) } }
+                Button("Reset Position") { if let i = model.selectedClip { model.place(model.edit.clips[i].id, .reset) } }
+                Divider()
+                Button("Move in Preview") { if let i = model.selectedClip { model.moveClipInPreview(model.edit.clips[i].id) } }
+                Button("Use Position for All Clips") { if let i = model.selectedClip { model.usePlacementForAll(model.edit.clips[i].id) } }
+            }
+            .disabled(model.selectedClip == nil)
             Button("Move to Overlay Row") {
                 if let i = model.selectedClip { model.moveClipToOverlay(model.edit.clips[i].id) }
             }
@@ -2928,6 +3033,8 @@ struct DemoItCommands: Commands {
 struct InputMarksView: View {
     @ObservedObject var model: EditorModel
     let size: CGSize
+    /// The main clip being moved: its clicks go with it.
+    var draft: ClipStage.Draft?
 
     var body: some View {
         let k = size.width / model.canvas.width

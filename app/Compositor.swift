@@ -13,7 +13,9 @@ struct LayerSpec: @unchecked Sendable {
     var id: UUID?
     /// Source pixels (top-left origin) to output pixels for the main row, or to the box's own pixels
     /// (top-left origin) for an overlay.
-    let transform: CGAffineTransform
+    var transform: CGAffineTransform
+    /// How the main row's picture is framed. Nil for an overlay.
+    var frame: MainFrame?
     /// An overlay's box in output pixels from the top left, before rotation. Nil for the main row.
     var box: CGRect?
     /// Degrees clockwise.
@@ -35,6 +37,40 @@ struct LayerSpec: @unchecked Sendable {
     var uprightSize: CGSize = .zero
     /// The source file, so segmentation stays steady across its frames.
     var effectKey = ""
+    /// Its effects are drawn already, and what's left may be see-through.
+    var baked = false
+    var seeThrough: Bool { baked || effects.cutsOut }
+}
+
+/// How the main row's picture is framed: everything needed to work it out again for another placement.
+struct MainFrame {
+    /// The source's own size and turn.
+    let size: CGSize
+    let orientation: CGAffineTransform
+    var placement: ClipPlacement?
+    let zoom: Zoom?
+    let canvas: VideoShape
+    let background: CanvasBackground?
+
+    var uprightSize: CGSize { CGRect(origin: .zero, size: size).applying(orientation).size }
+    var transform: CGAffineTransform {
+        Render.transform(size: size, orientation: orientation, placement: placement, zoom: zoom, canvas: canvas)
+    }
+    /// Where a placed clip's picture is, in output pixels from the top left. Nil when it fills the video.
+    var rect: CGRect? {
+        placement.map { Render.placedRect(size: uprightSize, placement: $0, zoom: zoom, canvas: canvas) }
+    }
+    /// The same picture filling the video, to blur behind it.
+    var filled: CGAffineTransform {
+        Render.transform(size: size, orientation: orientation, placement: nil, zoom: zoom, canvas: canvas)
+    }
+}
+
+extension LayerSpec {
+    static func main(trackID: CMPersistentTrackID, file: URL, effects: [VideoEffect], frame: MainFrame) -> LayerSpec {
+        LayerSpec(trackID: trackID, transform: frame.transform, frame: frame, box: nil, effects: effects,
+                  upright: Render.upright(size: frame.size, orientation: frame.orientation), uprightSize: frame.uprightSize, effectKey: file.path)
+    }
 }
 
 /// The layers to draw, bottom first, for one stretch of the edit.
@@ -47,11 +83,16 @@ final class LayerInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     let layers: [LayerSpec]
     /// Where to keep the cut-outs' shapes, for picking overlays in the preview. Nil when nobody will.
     let cutouts: CutoutShapes?
+    let background: CanvasBackground?
+    /// Where to keep the frame on screen, for moving a clip in the preview. Nil when nobody will.
+    let live: LiveFrame?
 
-    init(timeRange: CMTimeRange, layers: [LayerSpec], cutouts: CutoutShapes? = nil) {
+    init(timeRange: CMTimeRange, layers: [LayerSpec], background: CanvasBackground? = nil, cutouts: CutoutShapes? = nil, live: LiveFrame? = nil) {
         self.timeRange = timeRange
         self.layers = layers
+        self.background = background
         self.cutouts = cutouts
+        self.live = live
         requiredSourceTrackIDs = layers.isEmpty ? nil : Array(Set(layers.map(\.trackID))).map { NSNumber(value: $0) }
     }
 }
@@ -94,11 +135,16 @@ final class LayerCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let layers = instruction?.layers ?? []
             let time = request.compositionTime.seconds
             var cut: [(id: UUID, picture: CIImage, size: CGSize)] = []
-            let image = Self.compose(layers, size: size, time: time, engine: effects, cutout: { layer, picture in
+            let image = Self.compose(layers, background: instruction?.background, size: size, time: time, engine: effects, cutout: { layer, picture in
                 if instruction?.cutouts != nil, let id = layer.id { cut.append((id, picture, layer.uprightSize)) }
             }) { request.sourceFrame(byTrackID: $0) }
             context.render(image, to: output, bounds: CGRect(origin: .zero, size: size),
                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            if let live = instruction?.live {
+                var buffers: [CMPersistentTrackID: CVPixelBuffer] = [:]
+                for layer in layers { buffers[layer.trackID] = request.sourceFrame(byTrackID: layer.trackID) }
+                live.put(LiveFrame.Shot(layers: layers, background: instruction?.background, size: size, time: time, buffers: buffers, output: output))
+            }
             request.finish(withComposedVideoFrame: output)
             // The frame is already on its way; this only reads where its cut-outs are solid.
             if !cut.isEmpty {
@@ -111,42 +157,66 @@ final class LayerCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
 
     func cancelAllPendingVideoCompositionRequests() { generation.bump() }
 
-    /// A source frame placed by `transform` (buffer pixels from the top left to target pixels from the top
-    /// left), with its effects drawn first on the upright picture. Returned in Core Image's bottom-up space
-    /// for a target `height` pixels tall.
-    static func source(_ buffer: CVPixelBuffer, layer: LayerSpec, height: CGFloat, engine: EffectEngine?,
-                       cutout: ((LayerSpec, CIImage) -> Void)? = nil) -> CIImage {
-        let flipOut = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height)
+    /// A source frame with its effects drawn, ready to be placed. `into` turns a layer's transform (buffer pixels from
+    /// the top left to target pixels from the top left) into one for this image.
+    struct Picture {
+        let image: CIImage
+        let into: (CGAffineTransform) -> CGAffineTransform
+
+        /// Placed in Core Image's bottom-up space for a target `height` pixels tall.
+        func placed(_ transform: CGAffineTransform, height: CGFloat) -> CIImage {
+            image.transformed(by: into(transform).concatenating(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height)))
+        }
+
+        /// Filling a rectangle (from the top left) to its very edges, for a clip with a size and place of its own.
+        func placed(_ transform: CGAffineTransform, filling rect: CGRect, height: CGFloat) -> CIImage {
+            let t = into(transform).concatenating(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height))
+            // Clamped first, so its edge pixels don't blend with nothing.
+            return image.clampedToExtent().transformed(by: t, highQualityDownsample: true)
+                .cropped(to: CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height))
+        }
+    }
+
+    static func picture(_ buffer: CVPixelBuffer, layer: LayerSpec, engine: EffectEngine?,
+                        cutout: ((LayerSpec, CIImage) -> Void)? = nil) -> Picture {
         guard !layer.effects.isEmpty, let engine, layer.uprightSize.width > 0 else {
             let flipIn = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: CGFloat(CVPixelBufferGetHeight(buffer)))
-            return CIImage(cvPixelBuffer: buffer).transformed(by: flipIn.concatenating(layer.transform).concatenating(flipOut))
+            return Picture(image: CIImage(cvPixelBuffer: buffer)) { flipIn.concatenating($0) }
         }
         let upright = engine.apply(layer.effects, to: EffectEngine.upright(buffer, upright: layer.upright, size: layer.uprightSize),
                                    key: layer.effectKey)
         if layer.effects.cutsOut { cutout?(layer, upright) }
         // What's left of the placement once the picture is upright.
-        let rest = layer.upright.inverted().concatenating(layer.transform)
         let flipUp = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: layer.uprightSize.height)
-        return upright.transformed(by: flipUp.concatenating(rest).concatenating(flipOut))
+        return Picture(image: upright) { flipUp.concatenating(layer.upright.inverted().concatenating($0)) }
     }
 
-    static func compose(_ layers: [LayerSpec], size: CGSize, time: Double = 0, engine: EffectEngine? = nil,
+    static func compose(_ layers: [LayerSpec], background: CanvasBackground? = nil, size: CGSize, time: Double = 0, engine: EffectEngine? = nil,
                         cutout: ((LayerSpec, CIImage) -> Void)? = nil, frame: (CMPersistentTrackID) -> CVPixelBuffer?) -> CIImage {
         let full = CGRect(origin: .zero, size: size)
-        var image = CIImage(color: .black).cropped(to: full)
+        var image = CIImage(color: background?.ciColor ?? .black).cropped(to: full)
         for layer in layers {
             guard let buffer = frame(layer.trackID) else { continue }
             // Core Image counts y up from the bottom; the transforms count down from the top.
             guard let box = layer.box else {
-                image = source(buffer, layer: layer, height: size.height, engine: engine)
-                    .cropped(to: full).composited(over: image)
+                let picture = picture(buffer, layer: layer, engine: engine)
+                guard let frame = layer.frame, let rect = frame.rect else {
+                    image = picture.placed(layer.transform, height: size.height).cropped(to: full).composited(over: image)
+                    continue
+                }
+                // The blurred copy isn't needed where the picture covers it.
+                if let background, background.kind == .blur, layer.seeThrough || !rect.contains(full) {
+                    image = picture.placed(frame.filled, height: size.height).cropped(to: full).composited(over: image)
+                        .clampedToExtent().applyingGaussianBlur(sigma: background.sigma(frame.canvas)).cropped(to: full)
+                }
+                image = picture.placed(layer.transform, filling: rect, height: size.height).cropped(to: full).composited(over: image)
                 continue
             }
             // Build the overlay in its own box, then turn it and put it in place. With the background
             // removed, the box stays see-through where the picture is.
             let local = CGRect(origin: .zero, size: box.size)
-            var tile = source(buffer, layer: layer, height: box.height, engine: engine, cutout: cutout).cropped(to: local)
-            if !layer.effects.cutsOut { tile = tile.composited(over: CIImage(color: .black).cropped(to: local)) }
+            var tile = picture(buffer, layer: layer, engine: engine, cutout: cutout).placed(layer.transform, height: box.height).cropped(to: local)
+            if !layer.seeThrough { tile = tile.composited(over: CIImage(color: .black).cropped(to: local)) }
             if let mask = layer.mask {
                 let blend = CIFilter.blendWithMask()
                 blend.inputImage = tile

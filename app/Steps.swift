@@ -546,7 +546,7 @@ extension EditorModel {
                 var label: String?
                 if let x = event.event.x, let y = event.event.y, let size = sourceSize(event.file), let frames {
                     let zoom = snapshot.zooms.last { $0.first <= event.frame && event.frame < $0.end }
-                    let point = Render.outputPoint(source: size, x: x, y: y, zoom: zoom, canvas: snapshot.canvas)
+                    let point = Render.outputPoint(source: size, x: x, y: y, placement: event.clip.placement, zoom: zoom, canvas: snapshot.canvas)
                     // A few frames early, before the click changes the screen. The pointer often covers part of the
                     // name by then, so where the same label was there half a second before, that reading wins.
                     func read(_ back: Int) async -> StepDraft.Label? {

@@ -1407,6 +1407,7 @@ struct ClipMenu: View {
         Button(clip.audio.muted ? "Unmute Clip Audio" : "Mute Clip Audio") { model.setClipAudio(clip.id) { $0.muted.toggle() } }
             .disabled(clip.audio.detached)
         Button("Unlink Audio") { model.detachAudio(.clip(clip.id)) }.disabled(clip.audio.detached)
+        PositionMenu(model: model, id: clip.id)
         Divider()
         Button("Copy Effects") { model.copyEffects(.clip(clip.id)) }.disabled(clip.effects.isEmpty)
         Button("Paste Effects") { model.pasteEffects(.clip(clip.id)) }.disabled(model.copiedEffects == nil)

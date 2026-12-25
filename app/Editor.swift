@@ -599,6 +599,9 @@ final class EditorModel: ObservableObject {
     @Published private(set) var canRedo = false
 
     let player = AVPlayer()
+    /// The frame on screen, and the main clip being moved on it.
+    private(set) var live = LiveFrame()
+    let stage = ClipStage()
     var visibleWidth: CGFloat = 900
     private var undoStack: [(edit: Edit, project: UUID)] = []
     private var redoStack: [(edit: Edit, project: UUID)] = []
@@ -607,6 +610,7 @@ final class EditorModel: ObservableObject {
     var scrubbing = false { didSet { if scrubbing { arrowsMove = false } } }
 
     init() {
+        stage.model = self
         for layout in Layout.allCases {
             if let data = UserDefaults.standard.data(forKey: "editor.layout.\(layout.rawValue)"),
                var saved = try? JSONDecoder().decode(PanelPrefs.self, from: data) {
@@ -826,6 +830,8 @@ final class EditorModel: ObservableObject {
         /// Stable name for hiding and styling this event: "file name@seconds".
         let key: String
         let file: URL
+        /// The clip it was recorded in.
+        let clip: Clip
         /// Left out of the video, but still on the Input track so it can be shown again.
         let hidden: Bool
         var click: Bool { event.kind == "click" }
@@ -839,7 +845,7 @@ final class EditorModel: ObservableObject {
                 let source = Int((event.seconds * Double(frameRate)).rounded())
                 let key = "\(clip.file.lastPathComponent)@\(String(format: "%.3f", event.seconds))"
                 if source >= clip.first && source < clip.end {
-                    result.append(PlacedEvent(frame: start + source - clip.first, event: event, key: key, file: clip.file,
+                    result.append(PlacedEvent(frame: start + source - clip.first, event: event, key: key, file: clip.file, clip: clip,
                                               hidden: edit.hiddenEvents.contains(key)))
                 }
             }
@@ -888,7 +894,8 @@ final class EditorModel: ObservableObject {
                 let zoom = edit.zooms.last { $0.first <= span.first && span.first < $0.end }
                 let ripple = item.event.modifiers == nil ? span.end : span.first + max(1, style.clickFrames)
                 marks.append(InputMark(key: item.key, first: span.first, end: ripple, click: true,
-                                       keys: nil, point: Render.outputPoint(source: size, x: x, y: y, zoom: zoom, canvas: edit.canvas), style: style))
+                                       keys: nil, point: Render.outputPoint(source: size, x: x, y: y, placement: placement(of: item.clip),
+                                                                   zoom: zoom, canvas: edit.canvas), style: style))
                 guard let mods = item.event.modifiers else { continue }
                 badges.append(InputMark(key: item.key + "#keys", first: span.first, end: span.end, click: false,
                                         keys: mods + (item.event.drag == true ? " Drag" : " Click"), point: .zero, style: style))
@@ -1027,10 +1034,11 @@ final class EditorModel: ObservableObject {
             var preview = snapshot
             if let exclude { preview.zooms.removeAll { $0.id == exclude } }
             do {
-                let shapes = CutoutShapes(after: cutouts)
-                let render = try await Render(edit: preview, muted: hidden.contains(.audio), silences: micMutes, cutouts: shapes)
+                let shapes = CutoutShapes(after: cutouts), frames = LiveFrame()
+                let render = try await Render(edit: preview, muted: hidden.contains(.audio), silences: micMutes, cutouts: shapes, live: frames)
                 guard !Task.isCancelled else { return }
                 cutouts = shapes
+                live = frames
                 let item = render.item()
                 self.player.replaceCurrentItem(with: item)
                 Task { @MainActor [weak item] in
@@ -1053,6 +1061,7 @@ final class EditorModel: ObservableObject {
     func seek(_ target: Int) {
         let f = max(0, min(edit.count, target))
         frame = f
+        live.want(frameOnScreen)
         player.seek(to: time(f), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
@@ -1389,6 +1398,7 @@ final class EditorModel: ObservableObject {
         layer.effects = clip.effects
         layer.effectsBypassed = clip.effectsBypassed
         layer.audio = clip.audio
+        if let placement = clip.placement, let source = sourceSize(clip.file) { layer.take(placement, source: source, canvas: edit.canvas) }
         // Select the new item first, so nothing on screen looks up the clip after it's gone.
         selection = nil
         change { edit in
@@ -1504,6 +1514,7 @@ final class EditorModel: ObservableObject {
         clip.effects = layer.effects
         clip.effectsBypassed = layer.effectsBypassed
         clip.audio = layer.audio
+        clip.placement = layer.mainPlacement(source: sourceSize(layer.file), canvas: edit.canvas)
         selection = nil
         change { edit in
             edit.layers.remove(at: i)

@@ -155,6 +155,7 @@ extension EditorModel {
     var previewTakesArrows: Bool {
         guard arrowsMove, viewMode != .steps else { return false }
         if let i = selectedLayer { return isOnScreen(edit.layers[i]) }
+        if case .clip(let id) = selection, let i = mainClipHere { return edit.clips[i].id == id && !inactive(.video) }
         if case .text(let id) = selection, !locked.contains(.text) {
             return edit.texts.contains { $0.id == id && $0.first <= frame && frame < $0.end }
         }
