@@ -36,7 +36,7 @@ xcrun actool "$here/Assets.xcassets" --compile "$stage/Contents/Resources" --pla
     --output-partial-info-plist "${TMPDIR:-/tmp}/demo-it-assets.plist" > /dev/null
 # The same Info.plist Xcode uses, with its build-setting placeholders filled in.
 sed -e 's/$(EXECUTABLE_NAME)/DemoIt/' -e 's/$(PRODUCT_BUNDLE_IDENTIFIER)/app.expdesign.demo-it/' \
-    -e 's/$(MARKETING_VERSION)/0.1/' -e 's/$(CURRENT_PROJECT_VERSION)/1/' -e 's/$(MACOSX_DEPLOYMENT_TARGET)/26.0/' \
+    -e 's/$(MARKETING_VERSION)/0.1.0/' -e 's/$(CURRENT_PROJECT_VERSION)/1/' -e 's/$(MACOSX_DEPLOYMENT_TARGET)/26.0/' \
     "$here/Info.plist" > "$stage/Contents/Info.plist"
 cp -R "$here/Licenses" "$stage/Contents/Resources/"
 if [[ -x "$here/ffmpeg/bin/ffmpeg" ]]; then

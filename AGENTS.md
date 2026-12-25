@@ -11,7 +11,7 @@
 
 The initial reference scenario comes from EXP [design]. The code and build are self-contained and should work after this folder moves. The EXP source footage is optional verification media and can be supplied by the owner.
 
-Export runs the FFmpeg inside the app (`Contents/Helpers/ffmpeg`), made by `app/ffmpeg/build.sh`. It’s an LGPL build: never add x264 or any GPL part, and use only LGPL filters (no `boxblur` or `eq`, for example). Releases and updates are in [docs/RELEASING.md](docs/RELEASING.md).
+Export runs the FFmpeg inside the app (`Contents/Helpers/ffmpeg`), made by `app/ffmpeg/build.sh`. It’s an LGPL build: never add x264 or any GPL part, and use only LGPL filters (no `boxblur` or `eq`, for example). Releases and updates are in [docs/RELEASING.md](docs/RELEASING.md): `scripts/package.sh` makes the notarized installer and `scripts/release.sh` the signed update. Neither publishes.
 
 The website (demoit.app) lives in `website/`: plain HTML and SCSS, no JavaScript. Read [website/README.md](website/README.md) before changing it. A push to `main` publishes it. `_design/` holds the owner's source artwork, including `render-icon.sh`, and is not in Git.
 

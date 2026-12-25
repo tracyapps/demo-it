@@ -18,7 +18,7 @@ last="$(sed -n 's/.*<sparkle:version>\([0-9]*\)<.*/\1/p' "$feed" | sort -n | tai
 
 echo "Checking demo it $version ($build)…"
 codesign --verify --deep --strict "$app" || fail "the app's signature is broken."
-xcrun stapler validate -q "$app" || fail "the app isn't notarized. In Xcode, use Distribute App, then Direct Distribution."
+xcrun stapler validate -q "$app" || fail "the app isn't notarized. Make it with scripts/package.sh."
 spctl --assess --type execute "$app" || fail "macOS wouldn't open this app on another Mac."
 for file in "MacOS/$(info CFBundleExecutable)" Helpers/ffmpeg; do
     [[ -x "$app/Contents/$file" ]] || fail "$file is missing from the app."
@@ -31,6 +31,8 @@ out="$root/build/releases/$version"
 zip="$out/demo-it-$version.zip"
 [[ ! -e "$zip" ]] || fail "$zip is already there. Move it away to make it again."
 mkdir -p "$out"
+# If it stops before the update list is written, the zip goes too, so the next try starts clean.
+trap 'rm -f "$zip"' EXIT
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 signature="$("$tool" "$zip")"     # sparkle:edSignature="…" length="…". macOS may ask to use your key.
 [[ "$signature" == *edSignature=* ]] || fail "the update wasn't signed."
@@ -48,11 +50,12 @@ ITEM="$item" perl -0pi -e 's|(<title>demo it</title>\n)|$1$ENV{ITEM}\n|' "$feed"
 xmllint --noout "$feed"
 mkdir -p "$root/website/public/releases"
 cp "$notes" "$root/website/public/releases/$version.html"
+trap - EXIT
 
 cat <<END
 Ready: $zip
 Next, in this order:
-  1. On GitHub, make release v$version and attach that zip.
+  1. On GitHub, make release v$version and attach that zip and demo-it-$version.dmg.
   2. Commit and push website/public. That tells the app about the update.
   3. Open the previous version of demo it and choose Check for Updates.
 END

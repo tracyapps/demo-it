@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Signs with the Developer ID certificate and sends the app to Apple's notary service, like
+     Distribute App › Direct Distribution in Xcode. scripts/package.sh uses it. -->
+<plist version="1.0">
+<dict>
+	<key>method</key><string>developer-id</string>
+	<key>destination</key><string>upload</string>
+	<key>teamID</key><string>65LD7TZAL3</string>
+	<key>signingStyle</key><string>manual</string>
+	<key>signingCertificate</key><string>Developer ID Application</string>
+</dict>
+</plist>

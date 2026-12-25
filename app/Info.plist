@@ -19,7 +19,7 @@
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSMicrophoneUsageDescription</key><string>demo it records your voice with the screen when you choose a microphone.</string>
-	<key>NSCameraUsageDescription</key><string>demo it previews your camera in Settings, and will record it with the screen when you choose a camera.</string>
+	<key>NSCameraUsageDescription</key><string>demo it records your camera with the screen when you choose a camera.</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.video</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
