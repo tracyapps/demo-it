@@ -5,6 +5,15 @@
   <channel>
     <title>demo it</title>
     <item>
+      <title>0.1.1</title>
+      <pubDate>Mon, 28 Dec 2026 22:49:55 +0000</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://demoit.app/releases/0.1.1.html</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/tracyapps/demo-it/releases/download/v0.1.1/demo-it-0.1.1.zip" type="application/octet-stream" sparkle:edSignature="JOtIwE5ypZMG1WI00qJVgtLqFfwmHR15d3DCv77h/+6RklGP7gpTD2FTyCHsI2WK7ubnhF0ZOhGZ00dpf1B+AQ==" length="25973146"/>
+    </item>
+    <item>
       <title>0.1.0</title>
       <pubDate>Fri, 25 Dec 2026 20:40:08 +0000</pubDate>
       <sparkle:version>1</sparkle:version>
