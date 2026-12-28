@@ -154,6 +154,15 @@ final class CaptureModel: NSObject, ObservableObject {
         if area == .display && isOpen && screenOn { DisplayOutline.shared.show(on: chosenScreen) }
         else { DisplayOutline.shared.hide() }
     }
+
+    /// The bar is on another display, or the displays changed. With no display chosen, or the chosen one unplugged,
+    /// Whole Screen records the bar's, so its name in the bar and the outline follow.
+    func barScreenChanged() {
+        objectWillChange.send()
+        // Once recording, the outline stays on the display being recorded, wherever the bar goes.
+        if !isCapturing { updateOutline() }
+    }
+
     /// At least one source is on, so there's something to record.
     var hasSource: Bool { screenOn || cameraName != nil || micName != nil || systemAudio }
     private var systemTakes: [(file: URL, start: Int)] = []
@@ -964,7 +973,7 @@ final class CaptureModel: NSObject, ObservableObject {
         if keysAllowed { needsInputMonitoring = false }
         if logShortcuts && !withoutShortcuts && !keysAllowed && !needsInputMonitoring {
             needsInputMonitoring = true
-            message = "To show shortcuts, turn on demo it under Input Monitoring. Clicks are still recorded."
+            message = "To show shortcuts, turn on \(Permissions.appName) under Input Monitoring. Clicks are still recorded."
         }
     }
 
@@ -1107,7 +1116,7 @@ final class CaptureModel: NSObject, ObservableObject {
 
     private func askForPermission() {
         needsPermission = true
-        message = "Turn on demo it under Screen & System Audio Recording, then quit and reopen demo it."
+        message = "Turn on \(Permissions.appName) under Screen & System Audio Recording, then quit and reopen it."
     }
 
     func openInputMonitoringSettings() {
@@ -1425,19 +1434,45 @@ final class FloatingPanel: NSPanel {
 final class CaptureCoordinator {
     static let shared = CaptureCoordinator()
     let model = CaptureModel()
-    private lazy var panel: FloatingPanel = {
+    /// Nil until the bar first opens. Only `show()` makes it: the bar's own title asks which display the bar is on
+    /// while it's being made, so nothing that answers a question may build it.
+    private var panel: FloatingPanel?
+
+    private func makePanel() -> FloatingPanel {
         let panel = FloatingPanel(size: CGSize(width: 1040, height: 340))
         panel.contentView = BarHostingView(rootView: CaptureHUD(model: model))
         // The bar sits over other apps, not in a demo it window, so it stays dark in light mode too:
         // one look to find, whatever is behind it. Its menus match.
         panel.appearance = NSAppearance(named: .darkAqua)
         return panel
-    }()
+    }
 
-    /// The display the capture bar is on.
-    var screen: NSScreen? { panel.isVisible ? panel.screen : nil }
+    /// The display the capture bar is on, or nil while it's closed.
+    var screen: NSScreen? {
+        guard let panel, panel.isVisible else { return nil }
+        return panel.screen
+    }
+
+    private var screenObserver: NSObjectProtocol?
+
+    private init() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.displaysChanged() }
+        }
+    }
+
+    /// A display was connected, unplugged or rearranged: keep the bar where it can be reached, and name the right display.
+    private func displaysChanged() {
+        guard let panel, panel.isVisible else { return }
+        panel.setFrameOrigin(clamped(panel.frame.origin, of: panel, on: RegionOverlay.screen(containing: barFrame) ?? panel.screen ?? NSScreen.withMouse))
+        model.barScreenChanged()
+    }
 
     func show() {
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
         let screen = NSScreen.withMouse
         let v = screen.visibleFrame
         var origin = CGPoint(x: v.midX - panel.frame.width / 2, y: v.minY + 12)
@@ -1445,29 +1480,37 @@ final class CaptureCoordinator {
             let offset = NSPointFromString(saved)
             origin = CGPoint(x: v.minX + offset.x, y: v.minY + offset.y)
         }
-        panel.setFrameOrigin(clamped(origin, on: screen))
+        panel.setFrameOrigin(clamped(origin, of: panel, on: screen))
         panel.orderFrontRegardless()
         model.open()
+        model.barScreenChanged()
     }
 
     // MARK: Moving the bar
 
-    var barOrigin: CGPoint { panel.frame.origin }
+    var barOrigin: CGPoint { panel?.frame.origin ?? .zero }
 
     /// The bar as you see it, at the bottom of its larger clear panel.
-    var barFrame: CGRect { CGRect(x: panel.frame.midX - 330, y: panel.frame.minY + 8, width: 660, height: 76) }
+    var barFrame: CGRect {
+        guard let panel else { return .zero }
+        return CGRect(x: panel.frame.midX - 330, y: panel.frame.minY + 8, width: 660, height: 76)
+    }
 
     func moveBar(by delta: CGSize, from origin: CGPoint) {
+        guard let panel else { return }
+        let before = panel.screen
         let target = CGPoint(x: origin.x + delta.width, y: origin.y + delta.height)
         let screen = RegionOverlay.screen(containing: CGRect(origin: CGPoint(x: target.x + panel.frame.width / 2, y: target.y + 40),
                                                              size: CGSize(width: 1, height: 1))) ?? panel.screen ?? NSScreen.withMouse
-        panel.setFrameOrigin(clamped(target, on: screen))
+        panel.setFrameOrigin(clamped(target, of: panel, on: screen))
         let v = screen.visibleFrame
         defaults.set(NSStringFromPoint(CGPoint(x: panel.frame.minX - v.minX, y: panel.frame.minY - v.minY)), forKey: barKey(screen))
         CameraBubble.shared.barMoved(to: screen)
+        if panel.screen != before { model.barScreenChanged() }
     }
 
     func resetBar() {
+        guard let panel else { return }
         let screen = panel.screen ?? NSScreen.withMouse
         let v = screen.visibleFrame
         panel.setFrameOrigin(CGPoint(x: v.midX - panel.frame.width / 2, y: v.minY + 12))
@@ -1475,7 +1518,7 @@ final class CaptureCoordinator {
     }
 
     /// Keeps the bar itself on screen. It sits centred at the bottom of a larger, transparent panel.
-    private func clamped(_ origin: CGPoint, on screen: NSScreen) -> CGPoint {
+    private func clamped(_ origin: CGPoint, of panel: NSPanel, on screen: NSScreen) -> CGPoint {
         let v = screen.visibleFrame
         let half = panel.frame.width / 2
         let x = min(max(origin.x, v.minX - half + 330), v.maxX - half - 330)
@@ -1488,7 +1531,7 @@ final class CaptureCoordinator {
         return "capture.barOffset.\(id)"
     }
 
-    func hide() { panel.orderOut(nil) }
+    func hide() { panel?.orderOut(nil) }
 }
 
 // MARK: - Region overlay

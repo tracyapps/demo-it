@@ -1,17 +1,18 @@
 #!/bin/bash
 # Builds demo it.
-#   app/build.sh --install     builds to ~/Applications/demo it.app (recommended)
-#   app/build.sh /some/folder  builds to /some/folder/demo it.app
+#   app/build.sh --install     builds to ~/Applications/demo it test.app (recommended)
+#   app/build.sh /some/folder  builds to /some/folder/demo it test.app
+# Like Xcode's Debug build, it's a testing build with its own ID, permissions and settings, beside the released app.
 # Signs with your first "Apple Development" identity so Screen Recording permission survives rebuilds.
 # Set DEMOIT_SIGN to choose another identity, or DEMOIT_SIGN=- for ad hoc signing.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 target="${1:?Provide an output directory, or --install for ~/Applications}"
 if [[ "$target" == "--install" ]]; then output="$HOME/Applications"; else output="$target"; fi
-bundle="$output/demo it.app"
+bundle="$output/demo it test.app"
 # Build a fresh bundle beside the old one, then swap it in. Rewriting an installed app in place can leave
 # macOS's privacy service checking a cached copy of the old code, so Screen Recording appears denied.
-stage="$output/.demo it.app.building"
+stage="$output/.demo it test.app.building"
 cache="${TMPDIR:-/tmp}/demo-it-module-cache"
 
 identity="${DEMOIT_SIGN:-}"
@@ -35,8 +36,9 @@ xcrun actool "$here/Assets.xcassets" --compile "$stage/Contents/Resources" --pla
     --minimum-deployment-target 26.0 --app-icon AppIcon --accent-color AccentColor \
     --output-partial-info-plist "${TMPDIR:-/tmp}/demo-it-assets.plist" > /dev/null
 # The same Info.plist Xcode uses, with its build-setting placeholders filled in.
-sed -e 's/$(EXECUTABLE_NAME)/DemoIt/' -e 's/$(PRODUCT_BUNDLE_IDENTIFIER)/app.expdesign.demo-it/' \
-    -e 's/$(MARKETING_VERSION)/0.1.0/' -e 's/$(CURRENT_PROJECT_VERSION)/1/' -e 's/$(MACOSX_DEPLOYMENT_TARGET)/26.0/' \
+sed -e 's/$(EXECUTABLE_NAME)/DemoIt/' -e 's/$(PRODUCT_BUNDLE_IDENTIFIER)/app.expdesign.demo-it.debug/' \
+    -e 's/$(PRODUCT_NAME)/demo it test/' -e 's/$(PROJECT_HANDLER_RANK)/Alternate/' \
+    -e 's/$(MARKETING_VERSION)/0.1.1/' -e 's/$(CURRENT_PROJECT_VERSION)/2/' -e 's/$(MACOSX_DEPLOYMENT_TARGET)/26.0/' \
     "$here/Info.plist" > "$stage/Contents/Info.plist"
 cp -R "$here/Licenses" "$stage/Contents/Resources/"
 if [[ -x "$here/ffmpeg/bin/ffmpeg" ]]; then

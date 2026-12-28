@@ -39,8 +39,8 @@ struct EditorView: View {
         .onKeyPress(phases: .down) { press in handle(press) }
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.layout)
         .disabled(model.busy)
-        .sheet(isPresented: $model.exportingPage) { PageExportSheet(model: model) }
-        .sheet(isPresented: $model.copyingProject) { ProjectCopySheet(model: model) }
+        .sheet(isPresented: $model.exportingPage) { PageExportSheet(model: model).allowsQuitting() }
+        .sheet(isPresented: $model.copyingProject) { ProjectCopySheet(model: model).allowsQuitting() }
     }
 
     private func addPending() {

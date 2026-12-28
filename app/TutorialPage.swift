@@ -661,7 +661,7 @@ struct PageExportSheet: View {
         panel.directoryURL = folder
         panel.prompt = "Choose"
         panel.message = "Choose where to put the tutorial page's folder."
-        if panel.runModal() == .OK, let url = panel.url { folder = url }
+        if panel.runAllowingQuit() == .OK, let url = panel.url { folder = url }
     }
 }
 

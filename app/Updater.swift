@@ -17,7 +17,8 @@ final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Starts Sparkle. It asks on the second launch before it ever checks by itself: SUEnableAutomaticChecks
     /// is left out of Info.plist on purpose.
     func start() {
-        guard controller == nil else { return }
+        // A testing build must never replace itself with a published version.
+        guard controller == nil, Bundle.main.bundleIdentifier?.hasSuffix(".debug") != true else { return }
         let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         controller.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheck)
         self.controller = controller

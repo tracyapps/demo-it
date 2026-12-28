@@ -1946,7 +1946,7 @@ final class EditorModel: ObservableObject {
         panel.allowsMultipleSelection = true
         let details = ImportDetails(project: edit.hasNoContent ? nil : edit.canvas)
         details.attach(to: panel)
-        guard panel.runModal() == .OK else { return }
+        guard panel.runAllowingQuit() == .OK else { return }
         add(panel.urls)
     }
 
@@ -2032,7 +2032,7 @@ final class EditorModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ProjectFile.openable
         panel.message = "Choose a demo it project (.\(ProjectFile.ext)) or an older .json edit."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runAllowingQuit() == .OK, let url = panel.url else { return }
         openEdit(url)
     }
 
@@ -2083,7 +2083,7 @@ final class EditorModel: ObservableObject {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [ProjectFile.type]
         panel.nameFieldStringValue = "\(title).\(ProjectFile.ext)"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runAllowingQuit() == .OK, let url = panel.url else { return }
         write(to: url)
     }
 
@@ -2099,7 +2099,7 @@ final class EditorModel: ObservableObject {
         panel.nameFieldStringValue = "\(title).mp4"
         let options = ExportOptions(hasCaptions: !edit.captions.isEmpty, captionsShown: !hidden.contains(.caption))
         panel.accessoryView = options.view
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runAllowingQuit() == .OK, let url = panel.url else { return }
         options.remember()
         guard !edit.clips.contains(where: { $0.file.standardizedFileURL == url.standardizedFileURL }) else {
             status = "Choose a different filename to keep the source video."

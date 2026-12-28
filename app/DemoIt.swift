@@ -1595,8 +1595,50 @@ final class WindowOpener {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var observers: [NSObjectProtocol] = []
 
+    // MARK: One copy at a time
+
+    /// A copy of this app that was already open. Two would share the same settings and permissions, so this one
+    /// hands over to it and closes.
+    private var openAlready: NSRunningApplication?
+    private var filesToHandOver: [URL] = []
+
+    /// The copy that was opened first, or nil if this one was. Copies that are on their way out don't count.
+    static func earlierCopy() -> NSRunningApplication? {
+        guard let id = Bundle.main.bundleIdentifier else { return nil }
+        let me = NSRunningApplication.current
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).first { other in
+            guard other.processIdentifier != me.processIdentifier, !other.isTerminated, kill(other.processIdentifier, 0) == 0 else { return false }
+            let theirs = other.launchDate ?? .distantPast, mine = me.launchDate ?? Date()
+            return theirs == mine ? other.processIdentifier < me.processIdentifier : theirs < mine
+        }
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        openAlready = Self.earlierCopy()
+    }
+
+    /// Brings the other copy forward, with any files this one was opened with, and closes without saving anything.
+    private func handOver(to other: NSRunningApplication) {
+        if !filesToHandOver.isEmpty, let app = other.bundleURL {
+            let done = DispatchSemaphore(value: 0)
+            NSWorkspace.shared.open(filesToHandOver, withApplicationAt: app, configuration: .init()) { _, _ in done.signal() }
+            _ = done.wait(timeout: .now() + 5)
+        }
+        NSApp.yieldActivation(to: other)
+        other.activate(from: .current)
+        exit(0)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let openAlready {
+            if !openAlready.isTerminated { handOver(to: openAlready) }
+            // It quit in the meantime, so this copy carries on, with the files it was keeping.
+            self.openAlready = nil
+            if !filesToHandOver.isEmpty { application(NSApp, open: filesToHandOver) }
+        }
         Updater.shared.start()
+        _ = Permissions.screenAskedBefore
+        if Permissions.granted(.screen) && Permissions.screenAsked { Permissions.screenAsked = false }
         // The app opens to the welcome window. The editor and the capture bar never open together on their own.
         NSLog("demo it: Screen Recording preflight %@", CGPreflightScreenCaptureAccess() ? "granted" : "not granted")
         let center = NotificationCenter.default
@@ -1622,6 +1664,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         let files = urls.filter { $0.isFileURL }
         guard !files.isEmpty else { return }
+        if openAlready != nil { filesToHandOver += files; return }
         guard !CaptureCoordinator.shared.model.isCapturing else { return }
         CaptureCoordinator.shared.model.close(recorded: true)
         WindowOpener.shared.closeWelcome()
@@ -1644,6 +1687,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Quitting while recording
 
     private var quitTask: Task<Void, Never>?
+    enum QuitAnswer { case whenSaved, stay }
+    /// What the person last answered when asked about quitting during a recording.
+    static var quitAnswer: QuitAnswer?
 
     /// Quitting during a recording, or while one is still being saved, can lose its end, so ask first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -1665,9 +1711,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         let answer = alert.runModal()
         switch answer {
-        case .alertFirstButtonReturn: quitWhenSaved()
+        case .alertFirstButtonReturn:
+            Self.quitAnswer = .whenSaved
+            quitWhenSaved()
         case .alertThirdButtonReturn: return .terminateNow
-        default: break
+        default:
+            Self.quitAnswer = .stay
+            Relaunch.cancel()
         }
         return .terminateCancel
     }
@@ -1684,7 +1734,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             while PendingClips.shared.isWaiting || EditorModel.shared.busy, Date() < limit, !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
             }
-            guard !Task.isCancelled, !EditorModel.shared.statusIsError, !model.isCapturing else { return }
+            guard !Task.isCancelled else { return }
+            guard !EditorModel.shared.statusIsError, !model.isCapturing else { Relaunch.cancel(); return }
             NSApp.terminate(nil)
         }
     }

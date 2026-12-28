@@ -131,7 +131,7 @@ struct WelcomeView: View {
         panel.message = "Choose movies to edit, or a demo it project."
         let details = ImportDetails(project: nil)
         details.attach(to: panel)
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        guard panel.runAllowingQuit() == .OK, !panel.urls.isEmpty else { return }
         if let edit = panel.urls.first(where: ProjectFile.isProject) {
             model.newProject()
             model.openEdit(edit)

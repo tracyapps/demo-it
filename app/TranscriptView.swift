@@ -42,7 +42,7 @@ struct TranscriptPanel: View {
             }
         }
         .sheet(item: $review) { kind in
-            TranscriptReview(model: model, kind: kind, pause: $pause)
+            TranscriptReview(model: model, kind: kind, pause: $pause).allowsQuitting()
         }
     }
 

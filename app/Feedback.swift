@@ -61,7 +61,7 @@ struct FeedbackReport {
         #endif
         let edit = model.edit
         return [
-            ("demo it", "\(version) (\(build))"),
+            ("demo it", "\(version) (\(build))" + (Bundle.main.bundleIdentifier?.hasSuffix(".debug") == true ? ", testing build" : "")),
             ("macOS", "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion), \(chip)"),
             ("Open project", edit.clips.isEmpty ? "none"
              : "\(edit.clips.count) clips, \(edit.layers.count) overlays, \(edit.zooms.count) zooms, \(edit.texts.count) text, \(edit.captions.count) captions, \(edit.sounds.count) sounds"),

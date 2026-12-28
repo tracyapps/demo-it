@@ -410,7 +410,8 @@ struct CaptureHUD: View {
                     .font(.system(size: 13, weight: .semibold))
             }
             Text(kind == .screen
-                 ? "Turn on demo it under Screen & System Audio Recording, then relaunch it. Not in the list? Click + and choose demo it."
+                 ? (Permissions.screenAskedBefore ? Permissions.staleHelp
+                    : "Turn on \(Permissions.appName) under Screen & System Audio Recording, then relaunch it. Not in the list? Click + and choose \(Permissions.appName).")
                  : kind == .camera
                  ? (AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined
                     ? "macOS will ask whether demo it may use the camera."
@@ -430,6 +431,7 @@ struct CaptureHUD: View {
                 Button("Show in Finder") { Permissions.revealApp() }
                 Spacer(minLength: 6)
                 if kind == .screen {
+                    if Permissions.screenAsked { Button("Relaunch") { Relaunch.now() }.help("macOS applies Screen Recording after \(Permissions.appName) starts again.") }
                     Button("Try Anyway", action: model.gateTryAnyway)
                 } else if kind == .camera {
                     if !model.cameraOnly { Button("Record Without Camera", action: model.gateRecordWithoutCamera) }

@@ -10,8 +10,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MACOSX_DEPLOYMENT_TARGET: "26.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.1.1"
+    CURRENT_PROJECT_VERSION: "2"
     DEVELOPMENT_TEAM: 65LD7TZAL3
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "Apple Development"
@@ -96,6 +96,15 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         ENABLE_USER_SCRIPT_SANDBOXING: YES
         DEAD_CODE_STRIPPING: YES
+        PRODUCT_MODULE_NAME: demo_it
+        PROJECT_HANDLER_RANK: Owner
+      configs:
+        # A testing build is an app of its own to macOS, with its own permissions and settings. Sharing the released
+        # app's ID made macOS refuse permissions given to the other one, because they're signed differently.
+        Debug:
+          PRODUCT_NAME: demo it test
+          PRODUCT_BUNDLE_IDENTIFIER: app.expdesign.demo-it.debug
+          PROJECT_HANDLER_RANK: Alternate
 schemes:
   demo it:
     build:

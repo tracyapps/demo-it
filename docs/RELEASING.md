@@ -30,7 +30,8 @@ Keep that order. If the list goes out before the zip is on GitHub, people are of
 
 - demo it asks on its second launch before it checks for updates by itself. Check for Updates always works.
 - It doesn't check while recording.
-- Builds from `app/build.sh` don't include Sparkle, so Check for Updates is dimmed in them.
+- Testing builds (Xcode's Debug, and `app/build.sh`) are **demo it test**, with their own ID, permissions and settings. Check for Updates is dimmed in them, so they never replace themselves with a release.
+- Before each release, open the capture bar in a Release build with two displays and Whole Screen chosen, and quit with the setup screen open. 0.1.0 failed at both, and neither showed up in testing builds.
 - Before each release, export a video on a Mac without Homebrew, or rename Homebrew's `ffmpeg` for a moment. That shows the copy inside the app is the one in use.
 - Both scripts stop rather than replace a file in `build/releases/`. Move the old one away to make it again.
 - To make changes after an installer is built, raise the build number, even for testers. Otherwise their copy won't see the update.

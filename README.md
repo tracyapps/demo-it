@@ -6,7 +6,7 @@
 
 You need macOS 26 and Xcode 26. Run `app/ffmpeg/build.sh` once first: it makes the copy of FFmpeg that goes inside the app for export.
 
-**In Xcode (recommended).** Open `app/DemoIt.xcodeproj`, choose the **demo it** scheme and **My Mac**, and press ⌘R. Signing is automatic with the owner's team. The bundle id stays `app.expdesign.demo-it`, so the Screen Recording permission carries over. If macOS asks again, turn demo it on in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen it.
+**In Xcode (recommended).** Open `app/DemoIt.xcodeproj`, choose the **demo it** scheme and **My Mac**, and press ⌘R. Signing is automatic with the owner's team. This makes a testing build, **demo it test**, with an ID of its own (`app.expdesign.demo-it.debug`). It sits beside the released app with its own permissions and settings, so allow it separately in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen it. Both save recordings in `~/Movies/demo it`.
 
 The project is generated from `app/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). When you add or rename Swift files, run `xcodegen` in `app/`, or add the files in Xcode and mirror them in `project.yml`. Then add them to the file list in `app/build.sh` too.
 
@@ -14,10 +14,10 @@ The project is generated from `app/project.yml` with [XcodeGen](https://github.c
 
 ```sh
 app/build.sh --install
-open ~/Applications/"demo it.app"
+open ~/Applications/"demo it test.app"
 ```
 
-The script signs with your Apple Development certificate when you have one, so macOS keeps the Screen Recording permission between builds. Without one it signs ad hoc and may ask again after each build. `app/build.sh /some/folder` builds somewhere else. Export uses the FFmpeg inside the app, then Homebrew’s if that one is missing. This build has no automatic updates; the Xcode one does. [docs/RELEASING.md](docs/RELEASING.md) covers releases.
+The script signs with your Apple Development certificate when you have one, so macOS keeps the Screen Recording permission between builds. Without one it signs ad hoc and may ask again after each build. `app/build.sh /some/folder` builds somewhere else. Export uses the FFmpeg inside the app, then Homebrew’s if that one is missing. Testing builds, from here or from Xcode, never update themselves. [docs/RELEASING.md](docs/RELEASING.md) covers releases.
 
 The app is not sandboxed yet: capture, global shortcuts, writing to `~/Movies` and running FFmpeg all need work before it can be. Sandboxing is a task for the release work.
 
