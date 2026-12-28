@@ -52,12 +52,14 @@ ITEM="$item" perl -0pi -e 's|(<title>demo it</title>\n)|$1$ENV{ITEM}\n|' "$feed"
 xmllint --noout "$feed"
 mkdir -p "$root/website/public/releases"
 cp "$notes" "$root/website/public/releases/$version.html"
+# Invitations to testers link to this version's installer.
+VERSION="$version" perl -pi -e 's|(INSTALLER = .*/download/).*(\x27;)|$1v$ENV{VERSION}/demo-it-$ENV{VERSION}.dmg$2|' "$root/website/server/data/testers.js"
 trap - EXIT
 
 cat <<END
 Ready: $zip
 Next, in this order:
   1. On GitHub, make release v$version and attach that zip and demo-it-$version.dmg.
-  2. Commit and push website/public. That tells the app about the update.
+  2. Commit and push website. That tells the app about the update, and invitations link to the new installer.
   3. Open the previous version of demo it and choose Check for Updates.
 END

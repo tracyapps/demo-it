@@ -3,8 +3,8 @@
 import { sendEmail } from '../lib/email.js';
 import { DAY } from '../lib/limits.js';
 
-/** The installer that invitations link to. Any version works, because the app updates itself. */
-const INSTALLER = 'https://github.com/tracyapps/demo-it/releases/download/v0.1.0/demo-it-0.1.0.dmg';
+/** The installer that invitations link to. scripts/release.sh changes it to each new version. */
+export const INSTALLER = 'https://github.com/tracyapps/demo-it/releases/download/v0.1.1/demo-it-0.1.1.dmg';
 
 const addresses = (list) => (list ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean);
 
