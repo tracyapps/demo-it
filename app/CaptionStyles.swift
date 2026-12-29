@@ -537,6 +537,8 @@ struct CaptionPresetGallery: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
     @State private var highlight = 0
+    /// They all play when the gallery opens, then rest: playing on would keep the Mac working for as long as a caption is selected.
+    @State private var resting = false
 
     private func choose(_ i: Int) {
         highlight = i
@@ -549,7 +551,7 @@ struct CaptionPresetGallery: View {
         LazyVGrid(columns: columns, spacing: 8) {
             ForEach(Array(CaptionPreset.all.enumerated()), id: \.element.id) { i, preset in
                 CaptionPresetTile(preset: preset, selected: current == preset.id, highlighted: focused && highlight == i,
-                                  animate: !reduceMotion) { choose(i) }
+                                  resting: resting, animate: !reduceMotion) { choose(i) }
             }
         }
         .focusable()
@@ -562,6 +564,10 @@ struct CaptionPresetGallery: View {
         }
         .onKeyPress(keys: [.return]) { _ in choose(highlight); return .handled }
         .onAppear { highlight = CaptionPreset.all.firstIndex { $0.id == current } ?? 0 }
+        .task {
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { resting = true }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Caption presets")
     }
@@ -571,7 +577,9 @@ private struct CaptionPresetTile: View {
     let preset: CaptionPreset
     let selected: Bool
     let highlighted: Bool
+    let resting: Bool
     let animate: Bool
+    @State private var pointed = false
     let action: () -> Void
 
     private static let loop = 60
@@ -589,7 +597,8 @@ private struct CaptionPresetTile: View {
             VStack(spacing: 4) {
                 ZStack {
                     LinearGradient(colors: [Color(white: 0.36), Color(white: 0.14)], startPoint: .top, endPoint: .bottom)
-                    if animate {
+                    // At rest, the one under the pointer or picked with the arrows still plays.
+                    if animate, !resting || pointed || highlighted {
                         TimelineView(.periodic(from: .now, by: 1.0 / 15)) { context in
                             sample(Int(context.date.timeIntervalSinceReferenceDate * Double(frameRate)) % Self.loop, motion: true)
                         }
@@ -620,6 +629,7 @@ private struct CaptionPresetTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { pointed = $0 }
         .help(preset.summary)
         .accessibilityLabel(preset.name)
         .accessibilityHint(preset.summary)

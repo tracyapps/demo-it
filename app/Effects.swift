@@ -766,7 +766,7 @@ struct EffectsEditor: View {
 /// The "fx" mark on a timeline clip with effects. Click selects the clip; ⌥-click turns its effects
 /// off and on to compare.
 struct EffectsBadge: View {
-    @ObservedObject var model: EditorModel
+    let model: EditorModel
     let item: EditorModel.Selection
     let bypassed: Bool
 

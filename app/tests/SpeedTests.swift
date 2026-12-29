@@ -138,7 +138,7 @@ private func memory() -> Double {
 
         // Playing.
         if only.map({ "play".contains($0) }) ?? true {
-            m.seek(at); await settle(500)
+            m.seek(at); await settle(2000)
             busy.reset(); t = CACurrentMediaTime()
             let from = m.frame, c = cpu()
             m.togglePlay()
@@ -214,6 +214,16 @@ private func memory() -> Double {
         await each("switch to Storyboard and back", 6, wait: 700) { i in m.viewMode = i % 2 == 0 ? .storyboard : .timeline }
         await each("switch to Steps and back", 6, wait: 700) { i in m.viewMode = i % 2 == 0 ? .steps : .timeline }
 
+        if let only, "doing nothing".contains(only) {
+            // With nothing selected, with a caption, and with an overlay.
+            for (name, item) in [("nothing", nil), ("a caption", m.edit.captions.first.map { .caption($0.id) }), ("an overlay", .layer(id))] as [(String, EditorModel.Selection?)] {
+                m.setSelection(item, extra: [])
+                await settle(9000)
+                let c = cpu(); t = CACurrentMediaTime()
+                await settle(5000)
+                print("    doing nothing, \(name) selected: \(String(format: "%.1f", (cpu() - c) / (CACurrentMediaTime() - t) * 100))% of a core")
+            }
+        }
         if only == nil {
             await each("save the project file", 5) { _ in _ = try? EditorModel.encoded(m.edit) }
             await settle(3000)

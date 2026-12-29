@@ -431,27 +431,28 @@ struct SourceSilence: Equatable {
 /// the small handles at the top corners drag its fade in and fade out.
 struct AudioLane: View {
     @ObservedObject var model: EditorModel
-    let map: TimelineMap
+    let look: BlockLook
 
     var body: some View {
+        let starts = model.edit.starts
         ZStack(alignment: .topLeading) {
             // A clip whose sound was unlinked draws nothing here: its sound is now the item in its place.
             ForEach(Array(model.edit.clips.enumerated()), id: \.element.id) { index, clip in
                 if !clip.audio.detached {
-                    AudioBlock(model: model, map: map, index: index, clip: clip, start: model.edit.start(of: index))
+                    AudioBlock(model: model, look: look, index: index, clip: clip, start: starts[index], peaks: model.waveform(clip.file)).equatable()
                 }
             }
             let lanes = model.soundLanes.row
             ForEach(model.edit.sounds) { item in
                 let row = lanes[item.id] ?? 0
                 let name = item.narration ? "Narration" : "Sound"
-                RangeBlock(model: model, map: map, selection: .sound(item.id), track: .audio,
+                RangeBlock(model: model, look: look, selection: .sound(item.id), track: .audio,
                            first: item.start, end: item.stop, title: name, detail: item.audio.muted ? "muted" : "",
                            trailing: item.file.deletingPathExtension().lastPathComponent, style: .raised,
                            symbol: item.narration ? "mic.fill" : "waveform",
                            spoken: "\(name), \(item.audio.spoken)",
-                           backdrop: AnyView(SoundWave(peaks: model.waveform(item.file), first: item.first, count: item.count, audio: item.audio)),
-                           linked: item.linkedLayer != nil)
+                           wave: SoundWave(peaks: model.waveform(item.file), first: item.first, count: item.count, audio: item.audio),
+                           linked: item.linkedLayer != nil).equatable()
                     .offset(y: CGFloat(row + 1) * TimelinePanel.row + 4)
             }
         }
@@ -462,7 +463,7 @@ struct AudioLane: View {
 }
 
 /// A sound item's waveform, on the same decibel scale as the clip sound row.
-struct SoundWave: View {
+struct SoundWave: View, Equatable {
     let peaks: [Float]?
     let first: Int
     let count: Int
@@ -494,20 +495,36 @@ struct SoundWave: View {
     }
 }
 
-struct AudioBlock: View {
-    @ObservedObject var model: EditorModel
-    let map: TimelineMap
+/// Like `RangeBlock`, it's given what it draws.
+struct AudioBlock: View, @MainActor Equatable {
+    let model: EditorModel
     let index: Int
     let clip: Clip
     let start: Int
+    let peaks: [Float]?
+    private let x: CGFloat, width: CGFloat
+    private let selected: Bool, locked: Bool
     @State private var fadeStart: Double?
     @Environment(\.colorSchemeContrast) private var contrast
 
+    init(model: EditorModel, look: BlockLook, index: Int, clip: Clip, start: Int, peaks: [Float]?) {
+        self.model = model
+        self.index = index
+        self.clip = clip
+        self.start = start
+        self.peaks = peaks
+        x = look.map.x(start)
+        width = max(8, look.map.x(start + clip.count) - x)
+        selected = model.selection == .clip(clip.id)
+        locked = model.locked.contains(.audio)
+    }
+
+    static func == (a: AudioBlock, b: AudioBlock) -> Bool {
+        a.model === b.model && a.index == b.index && a.clip == b.clip && a.start == b.start && a.x == b.x && a.width == b.width
+            && a.selected == b.selected && a.locked == b.locked && a.peaks == b.peaks
+    }
+
     var body: some View {
-        let x = map.x(start)
-        let width = max(8, map.x(start + clip.count) - x)
-        let selected = model.selection == .clip(clip.id)
-        let peaks = model.waveform(clip.file)
         let audio = clip.audio
         let seconds = Double(clip.count) / Double(frameRate)
         ZStack(alignment: .topLeading) {
@@ -594,7 +611,7 @@ struct AudioBlock: View {
             .padding(4)
             .contentShape(Rectangle())
             .offset(x: fadeIn ? inset - 4 : -inset + 4)
-            .opacity(model.locked.contains(.audio) ? 0 : 1)
+            .opacity(locked ? 0 : 1)
             .gesture(DragGesture(minimumDistance: 1).onChanged { drag in
                 guard !model.locked.contains(.audio) else { return }
                 if fadeStart == nil { fadeStart = value; model.checkpoint() }

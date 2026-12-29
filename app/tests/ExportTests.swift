@@ -35,7 +35,7 @@ private func children() -> Int {
 }
 
 /// Mixed sound waiting to go into a movie. Other programs may have some too, so only new ones count.
-private func sounds() -> Int { inside(FileManager.default.temporaryDirectory).filter { $0.hasPrefix("demo-it-") && $0.hasSuffix(".m4a") }.count }
+private func sounds() -> Int { inside(FileManager.default.temporaryDirectory).filter { $0.hasPrefix("demo-it-mix-\(getpid())-") && $0.hasSuffix(".m4a") }.count }
 
 @MainActor private func export(_ m: EditorModel, to url: URL, _ work: ExportWork) async throws {
     let render = try await Render(edit: m.edit, silences: m.micMutes)

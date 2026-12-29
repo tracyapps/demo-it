@@ -641,6 +641,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var canRedo = false
 
     let player = AVPlayer()
+    private var priming: Task<Void, Never>?
     /// The frame on screen, and the main clip being moved on it.
     private(set) var live = LiveFrame()
     let stage = ClipStage()
@@ -1132,6 +1133,25 @@ final class EditorModel: ObservableObject {
         frame = f
         live.want(frameOnScreen)
         player.seek(to: time(f), toleranceBefore: .zero, toleranceAfter: .zero)
+        prime()
+    }
+
+    /// Once the playhead rests, gets the next moment ready, so Play starts at once.
+    private func prime() {
+        priming?.cancel()
+        guard player.rate == 0 else { return }
+        priming = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            // A preview that was just rebuilt isn't ready to be asked yet.
+            for _ in 0..<50 {
+                guard !Task.isCancelled, let self, self.player.rate == 0, let item = self.player.currentItem, item.status != .failed else { return }
+                if item.status == .readyToPlay, self.player.status == .readyToPlay {
+                    self.player.preroll(atRate: 1) { _ in }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
     }
 
     func step(_ frames: Int) {

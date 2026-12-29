@@ -53,7 +53,7 @@ func stamp(_ frames: Int) -> String {
     String(format: "%.2f s", Double(frames) / Double(frameRate))
 }
 
-struct Clip: Codable, Identifiable {
+struct Clip: Codable, Identifiable, Equatable {
     var id = UUID()
     var file: URL
     var first: Int
@@ -760,6 +760,11 @@ struct Edit: Codable {
 
     /// The edit frame where clip `index` starts.
     func start(of index: Int) -> Int { clips.prefix(index).reduce(0) { $0 + $1.count } }
+    /// Where every main clip starts, in order.
+    var starts: [Int] {
+        var at = 0
+        return clips.map { clip in defer { at += clip.count }; return at }
+    }
 
     /// Keeps linked camera takes in step with their main clips. A take the person moved or trimmed keeps
     /// its new place as its link; any other follows its clip when the main row changes.
@@ -767,7 +772,7 @@ struct Edit: Codable {
         followSoundLinks(from: old)
         guard layers.contains(where: { $0.linkedClip != nil }) else { return }
         var starts: [UUID: (start: Int, first: Int)] = [:]
-        for (i, clip) in clips.enumerated() { starts[clip.id] = (start(of: i), clip.first) }
+        for (clip, start) in zip(clips, self.starts) { starts[clip.id] = (start, clip.first) }
         for i in layers.indices {
             guard let id = layers[i].linkedClip else { continue }
             guard let anchor = starts[id] else { layers[i].linkedClip = nil; continue }
@@ -912,9 +917,7 @@ struct Render {
         let rotation: Double
         /// Where the source sits in the box, from `LayerArt.contentRect`.
         let content: CGRect
-        let mask: Data
-        let border: Data?
-        let shadow: Data?
+        let art: LayerArt.Drawn
         let backdrop: Backdrop
         var effects: [VideoEffect] = []
         var upright: CGAffineTransform = .identity
@@ -1022,21 +1025,46 @@ struct Render {
             start = end
         }
 
-        // Each overlay clip gets its own track, so it can play at the same time as the main sequence.
+        // Overlay clips play on tracks of their own, at the same time as the main sequence. Those that don't overlap share
+        // one: every track takes a video decoder, and a Mac has few. A track is filled in time order, since putting a clip
+        // before others would push them along.
         let total = edit.count
+        var overlayTracks: [(track: AVMutableCompositionTrack, end: Int)] = []
+        var trackOf: [UUID: AVMutableCompositionTrack] = [:]
+        for layer in edit.layers.sorted(by: { $0.start < $1.start }) {
+            let frames = min(layer.count, total - layer.start)
+            guard frames > 0 else { continue }
+            // Kept here while its track is used: the track alone doesn't keep it.
+            let source = AVURLAsset(url: layer.file)
+            defer { withExtendedLifetime(source) {} }
+            guard let sourceTrack = try await source.loadTracks(withMediaType: .video).first else {
+                throw EditorError.invalidVideo(layer.file)
+            }
+            let i: Int
+            if let free = overlayTracks.firstIndex(where: { $0.end <= layer.start }) { i = free } else {
+                guard let made = asset.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                    throw EditorError.invalidVideo(layer.file)
+                }
+                overlayTracks.append((made, 0))
+                i = overlayTracks.count - 1
+            }
+            try Self.insertHolding(overlayTracks[i].track, from: sourceTrack, range: try await sourceTrack.load(.timeRange), first: layer.first,
+                                   frames: frames, at: layer.start)
+            overlayTracks[i].end = layer.start + frames
+            trackOf[layer.id] = overlayTracks[i].track
+        }
         var layerSpecs: [UUID: LayerSpec] = [:]
         var layerSegments: [LayerSegment] = []
+        var drawn: [(look: LayerArt.Look, art: LayerArt.Drawn)] = []
         for layer in LayerClip.drawOrder(edit.layers) where layer.start < total {
             let frames = min(layer.count, total - layer.start)
             guard frames > 0 else { continue }
             let source = AVURLAsset(url: layer.file)
-            guard let sourceTrack = try await source.loadTracks(withMediaType: .video).first,
-                  let overlay = asset.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            guard let sourceTrack = try await source.loadTracks(withMediaType: .video).first, let overlay = trackOf[layer.id] else {
                 throw EditorError.invalidVideo(layer.file)
             }
             let (size, orientation) = try await sourceTrack.load(.naturalSize, .preferredTransform)
             let sourceRange = try await sourceTrack.load(.timeRange)
-            try Self.insertHolding(overlay, from: sourceTrack, range: sourceRange, first: layer.first, frames: frames, at: layer.start)
             // An overlay's sound gets its own tracks, so it plays over the main clips' sound.
             var own: [AVMutableCompositionTrack] = []
             try await place(source, sourceStart: sourceRange.start + time(layer.first), frames: frames, at: layer.start,
@@ -1048,18 +1076,18 @@ struct Render {
             let bounds = CGRect(origin: .zero, size: size).applying(orientation)
             let content = LayerArt.contentRect(source: bounds.size, box: box.size, crop: layer.crop)
             let radius = CGFloat(layer.cornerRadius)
-            let mask = LayerArt.mask(layer.mask, size: box.size, radius: radius, feather: layer.feather)
-            let border = LayerArt.border(layer.mask, size: box.size, radius: radius, width: layer.borderWidth,
-                                         color: NSColor(Color(hex: layer.borderColor) ?? .white).cgColor)
-            let shadow = LayerArt.shadow(layer.mask, box: box, radius: radius, rotation: layer.rotation, style: layer.shadow,
-                                         color: NSColor(Color(hex: layer.shadow.color) ?? .black).cgColor, frame: canvas.size)
+            // Pieces of one recording look the same, so they share it: a shadow is as big as the video.
+            let look = LayerArt.Look(shape: layer.mask, box: box, radius: radius, feather: layer.feather, borderWidth: layer.borderWidth,
+                                     borderColor: layer.borderColor, rotation: layer.rotation, shadow: layer.shadow, frame: canvas.size)
+            let art = drawn.first { $0.look == look }?.art ?? LayerArt.Drawn(look)
+            if !drawn.contains(where: { $0.look == look }) { drawn.append((look, art)) }
             let transform = orientation
                 .concatenating(.init(translationX: -bounds.minX, y: -bounds.minY))
                 .concatenating(.init(scaleX: content.width / bounds.width, y: content.height / bounds.height))
                 .concatenating(.init(translationX: content.minX, y: content.minY))
             layerSpecs[layer.id] = LayerSpec(trackID: overlay.trackID, id: layer.id, transform: transform, box: box, rotation: layer.rotation,
-                                             mask: mask.map { CIImage(cgImage: $0) }, border: border.map { CIImage(cgImage: $0) },
-                                             shadow: shadow.map { CIImage(cgImage: $0) },
+                                             mask: art.mask.map { CIImage(cgImage: $0) }, border: art.border.map { CIImage(cgImage: $0) },
+                                             shadow: art.shadow.map { CIImage(cgImage: $0) },
                                              backdrop: layer.backdrop.on ? layer.backdrop : nil,
                                              span: (Double(layer.start) / Double(frameRate), Double(frames) / Double(frameRate)),
                                              effects: layer.drawnEffects, upright: Self.upright(size: size, orientation: orientation),
@@ -1067,8 +1095,7 @@ struct Render {
             let from = Self.seekable(sourceRange.start + time(layer.first), in: sourceRange)
             layerSegments.append(LayerSegment(
                 file: layer.file, sourceStart: from, frameCount: frames, start: layer.start,
-                box: box, rotation: layer.rotation, content: content, mask: mask.map(LayerArt.png) ?? Data(),
-                border: border.map(LayerArt.png), shadow: shadow.map(LayerArt.png), backdrop: layer.backdrop,
+                box: box, rotation: layer.rotation, content: content, art: art, backdrop: layer.backdrop,
                 effects: layer.drawnEffects, upright: Self.upright(size: size, orientation: orientation), uprightSize: bounds.size,
                 age: await Self.age(at: from, in: sourceTrack)))
         }
@@ -1274,7 +1301,7 @@ struct Render {
         var sound: URL?
         defer { if let sound { try? FileManager.default.removeItem(at: sound) } }
         if let audioMix, let unit = plan.sound {
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("demo-it-mix-\(UUID().uuidString).m4a")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("demo-it-mix-\(getpid())-\(UUID().uuidString).m4a")
             guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
                 throw EditorError.exportFailed("Couldn't mix the sound.")
             }
@@ -1386,7 +1413,7 @@ struct Render {
                 // then turned. The mask, border and shadow are the same images the preview draws.
                 let name = "layer-\(index).mov"
                 let mask = "mask-\(index).png"
-                try layer.mask.write(to: folder.appendingPathComponent(mask))
+                try (layer.art.mask.map(LayerArt.png) ?? Data()).write(to: folder.appendingPathComponent(mask))
                 var sourceInputs = ["-i", mask]
                 let w = Int(layer.box.width), h = Int(layer.box.height)
                 let c = layer.content
@@ -1402,8 +1429,8 @@ struct Render {
                     + (cutout ? "[v]split[v1][v2];[v2]alphaextract[va];[va][m]blend=all_mode=multiply[am];[v1][am]alphamerge[a]"
                               : "[v][m]alphamerge[a]")
                 var tail = "a"
-                if let border = layer.border {
-                    try border.write(to: folder.appendingPathComponent("border-\(index).png"))
+                if let border = layer.art.border {
+                    try LayerArt.png(border).write(to: folder.appendingPathComponent("border-\(index).png"))
                     sourceInputs += ["-i", "border-\(index).png"]
                     filter += ";[a][2:v]overlay=0:0[b]"
                     tail = "b"
@@ -1452,7 +1479,7 @@ struct Render {
                     graph.append("[\(last)][bk\(index)e]overlay=0:0:eof_action=pass[bk\(index)f]")
                     last = "bk\(index)f"
                 }
-                if let png = layer.shadow { try still(png, "shadow-\(index).png", first: layer.start, end: end) }
+                if let shadow = layer.art.shadow { try still(LayerArt.png(shadow), "shadow-\(index).png", first: layer.start, end: end) }
                 let name = "layer-\(index).mov"
                 input += 1
                 inputs += ["-i", name]

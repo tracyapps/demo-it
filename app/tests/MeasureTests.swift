@@ -79,6 +79,29 @@ import AVFoundation
         print("    \(version): \(heard.words.count) words heard")
     }),
     // Exports DEMOIT_PROJECT to DEMOIT_OUT/DEMOIT_VERSION.mp4 and says how long it took.
+    // What the preview shows and plays, to compare two versions of the app: a line for each picture, and the sound.
+    ("measure preview", {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["DEMOIT_PROJECT"], let out = env["DEMOIT_OUT"] else { print("    Set DEMOIT_PROJECT and DEMOIT_OUT."); return }
+        let edit = try JSONDecoder().decode(Edit.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        let render = try await Render(edit: edit)
+        let sound = try played(render)
+        try sound.withUnsafeBytes { Data($0) }.write(to: URL(fileURLWithPath: out + ".pcm"))
+        let shown = AVAssetImageGenerator(asset: render.asset)
+        shown.videoComposition = render.video
+        shown.requestedTimeToleranceBefore = .zero; shown.requestedTimeToleranceAfter = .zero
+        // Both sides of every cut and overlay edge, and some between.
+        var wanted = Set(stride(from: 0, to: edit.count, by: max(1, edit.count / 60)))
+        for l in edit.layers { wanted.formUnion([l.start - 1, l.start, l.stop - 1, l.stop]) }
+        var lines: [String] = []
+        for n in wanted.sorted() where n >= 0 && n < edit.count {
+            let image = try await shown.image(at: CMTime(value: CMTimeValue(n) * 2 + 1, timescale: frameRate * 2)).image
+            let bytes = image.dataProvider!.data! as Data
+            lines.append("\(n) \(bytes.withUnsafeBytes { $0.reduce(into: UInt64(14695981039346656037)) { $0 = ($0 ^ UInt64($1)) &* 1099511628211 } })")
+        }
+        try lines.joined(separator: "\n").write(toFile: out + ".txt", atomically: true, encoding: .utf8)
+        print("    \(lines.count) pictures, \(sound.count) samples")
+    }),
     ("measure export", {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["DEMOIT_PROJECT"], let out = env["DEMOIT_OUT"], let version = env["DEMOIT_VERSION"] else { return }

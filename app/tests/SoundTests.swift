@@ -1,7 +1,7 @@
 import AVFoundation
 
 /// The mix the preview plays, as mono samples at 48 kHz.
-@MainActor private func played(_ render: Render) throws -> [Float] {
+@MainActor func played(_ render: Render) throws -> [Float] {
     let reader = try AVAssetReader(asset: render.asset)
     let output = AVAssetReaderAudioMixOutput(audioTracks: render.asset.tracks(withMediaType: .audio), audioSettings: pcm)
     output.audioMix = render.audioMix
@@ -9,10 +9,10 @@ import AVFoundation
     return samples(reader, output)
 }
 
-private let pcm: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+let pcm: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
                                   AVLinearPCMIsNonInterleaved: false, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1]
 
-private func samples(_ reader: AVAssetReader, _ output: AVAssetReaderOutput) -> [Float] {
+func samples(_ reader: AVAssetReader, _ output: AVAssetReaderOutput) -> [Float] {
     reader.startReading()
     var out: [Float] = []
     while let b = output.copyNextSampleBuffer() {

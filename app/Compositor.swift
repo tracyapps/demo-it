@@ -262,6 +262,30 @@ enum LayerArt {
         return CGRect(x: ((box.width - w) / 2 + crop.x).rounded(), y: ((box.height - h) / 2 + crop.y).rounded(), width: w, height: h)
     }
 
+    /// Everything an overlay's mask, border and shadow depend on.
+    struct Look: Equatable {
+        let shape: MaskShape
+        let box: CGRect
+        let radius: CGFloat, feather: CGFloat
+        let borderWidth: CGFloat
+        let borderColor: String
+        let rotation: Double
+        let shadow: ShadowStyle
+        let frame: CGSize
+    }
+
+    struct Drawn: Sendable {
+        let mask: CGImage?, border: CGImage?, shadow: CGImage?
+
+        @MainActor init(_ look: Look) {
+            mask = LayerArt.mask(look.shape, size: look.box.size, radius: look.radius, feather: look.feather)
+            border = LayerArt.border(look.shape, size: look.box.size, radius: look.radius, width: look.borderWidth,
+                                     color: NSColor(Color(hex: look.borderColor) ?? .white).cgColor)
+            shadow = LayerArt.shadow(look.shape, box: look.box, radius: look.radius, rotation: look.rotation, style: look.shadow,
+                                     color: NSColor(Color(hex: look.shadow.color) ?? .black).cgColor, frame: look.frame)
+        }
+    }
+
     nonisolated static func path(_ shape: MaskShape, in rect: CGRect, radius: CGFloat) -> CGPath {
         switch shape {
         case .rectangle:

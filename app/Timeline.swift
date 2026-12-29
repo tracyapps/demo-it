@@ -265,8 +265,7 @@ struct TimelineContent: View {
         if !shut.contains(.caption) { out += model.edit.captions.map { (.caption($0.id), box($0.first, $0.end, y(.caption) + 4)) } }
         if !shut.contains(.video) {
             let main = y(.video) + CGFloat(lanes.overlay) * TimelinePanel.row
-            for (i, clip) in model.edit.clips.enumerated() {
-                let a = model.edit.start(of: i)
+            for (clip, a) in zip(model.edit.clips, model.edit.starts) {
                 out.append((.clip(clip.id), box(a, a + clip.count, main + 4)))
             }
             let rows = LayerClip.rows(model.edit.layers).row
@@ -280,22 +279,23 @@ struct TimelineContent: View {
     }
 
     var body: some View {
+        let look = BlockLook(model, map: map)
         ZStack(alignment: .topLeading) {
             laneRows
             ChaptersRow(model: model, map: map)
             Ruler(model: model, map: map)
                 .offset(y: TimelinePanel.chapterRow)
-            if !open(.zoom) { CollapsedTicks(spans: model.edit.zooms.map { ($0.first, $0.end) }, map: map).offset(y: y(.zoom)) } else { zoomItems }
-            if !open(.text) { CollapsedTicks(spans: model.edit.texts.map { ($0.first, $0.end) }, map: map).offset(y: y(.text)) } else { textItems }
+            if !open(.zoom) { CollapsedTicks(spans: model.edit.zooms.map { ($0.first, $0.end) }, map: map).offset(y: y(.zoom)) } else { zoomItems(look) }
+            if !open(.text) { CollapsedTicks(spans: model.edit.texts.map { ($0.first, $0.end) }, map: map).offset(y: y(.text)) } else { textItems(look) }
             if !open(.input) { CollapsedTicks(spans: model.placedEvents.filter { !$0.hidden }.map { model.inputSpan($0) }, map: map).offset(y: y(.input)) }
-            else { InputLane(model: model, map: map).offset(y: y(.input)) }
+            else { InputLane(model: model, look: look).offset(y: y(.input)) }
             if !open(.video) {
                 CollapsedTicks(spans: model.edit.clips.indices.map { (model.edit.start(of: $0), model.edit.start(of: $0) + model.edit.clips[$0].count) }
                                + model.edit.layers.map { ($0.start, $0.stop) }, map: map).offset(y: y(.video))
-            } else { videoItems }
+            } else { videoItems(look) }
             if !open(.audio) { CollapsedTicks(spans: model.edit.sounds.map { ($0.start, $0.stop) }, map: map).offset(y: y(.audio)) }
-            else { AudioLane(model: model, map: map).offset(y: y(.audio)) }
-            if !open(.caption) { CollapsedTicks(spans: model.edit.captions.map { ($0.first, $0.end) }, map: map).offset(y: y(.caption)) } else { captionItems }
+            else { AudioLane(model: model, look: look).offset(y: y(.audio)) }
+            if !open(.caption) { CollapsedTicks(spans: model.edit.captions.map { ($0.first, $0.end) }, map: map).offset(y: y(.caption)) } else { captionItems(look) }
             if let box = model.marquee {
                 Rectangle().fill(Color.accentColor.opacity(0.12))
                     .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 1))
@@ -331,40 +331,41 @@ struct TimelineContent: View {
         }
     }
 
-    private var zoomItems: some View {
-        let sorted = model.edit.zooms.sorted { $0.first < $1.first }
+    private func zoomItems(_ look: BlockLook) -> some View {
+        let numbers = Dictionary(uniqueKeysWithValues: model.edit.zooms.sorted { $0.first < $1.first }.enumerated().map { ($1.id, $0 + 1) })
         return ForEach(model.edit.zooms) { zoom in
-            let number = (sorted.firstIndex { $0.id == zoom.id } ?? 0) + 1
-            RangeBlock(model: model, map: map, selection: .zoom(zoom.id), track: .zoom,
+            let number = numbers[zoom.id] ?? 1
+            RangeBlock(model: model, look: look, selection: .zoom(zoom.id), track: .zoom,
                        first: zoom.first, end: zoom.end,
                        title: "Zoom \(number)",
                        detail: String(format: "%.1f×", zoom.scale),
                        trailing: zoom.transition == .cut ? "Cut" : "Ease",
-                       style: .accent, symbol: "plus.magnifyingglass")
+                       style: .accent, symbol: "plus.magnifyingglass").equatable()
                 .offset(y: y(.zoom) + 4)
         }
     }
 
-    private var textItems: some View {
-        let rows = model.textLanes.row
+    private func textItems(_ look: BlockLook) -> some View {
+        let rows = model.textLanes.row, top = y(.text) + 4
         return ForEach(model.edit.texts) { item in
-            RangeBlock(model: model, map: map, selection: .text(item.id), track: .text,
+            RangeBlock(model: model, look: look, selection: .text(item.id), track: .text,
                        first: item.first, end: item.end, title: item.text, detail: "", trailing: "",
-                       style: .raised, symbol: "textformat")
-                .offset(y: y(.text) + 4 + CGFloat(rows[item.id] ?? 0) * TimelinePanel.row)
+                       style: .raised, symbol: "textformat").equatable()
+                .offset(y: top + CGFloat(rows[item.id] ?? 0) * TimelinePanel.row)
         }
     }
 
-    private var captionItems: some View {
-        let sorted = model.edit.captions.sorted { $0.first < $1.first }
+    private func captionItems(_ look: BlockLook) -> some View {
+        let numbers = Dictionary(uniqueKeysWithValues: model.edit.captions.sorted { $0.first < $1.first }.enumerated().map { ($1.id, $0 + 1) })
+        let top = y(.caption) + 4
         return ZStack(alignment: .topLeading) {
             ForEach(model.edit.captions) { item in
-                let number = (sorted.firstIndex { $0.id == item.id } ?? 0) + 1
-                RangeBlock(model: model, map: map, selection: .caption(item.id), track: .caption,
+                let number = numbers[item.id] ?? 1
+                RangeBlock(model: model, look: look, selection: .caption(item.id), track: .caption,
                            first: item.first, end: item.end, title: item.text, detail: "", trailing: "",
                            style: .raised, symbol: "captions.bubble",
-                           spoken: "Caption \(number): \(item.text)", dimmed: model.hidden.contains(.caption))
-                    .offset(y: y(.caption) + 4)
+                           spoken: "Caption \(number): \(item.text)", dimmed: model.hidden.contains(.caption)).equatable()
+                    .offset(y: top)
             }
             if model.edit.captions.isEmpty && !model.locked.contains(.caption) {
                 Button {
@@ -381,32 +382,34 @@ struct TimelineContent: View {
         }
     }
 
-    private var videoItems: some View {
+    private func videoItems(_ look: BlockLook) -> some View {
         // Overlay rows sit above the main row: the highest row at the top.
         let main = y(.video) + CGFloat(lanes.overlay) * TimelinePanel.row
+        let starts = model.edit.starts
         return ZStack(alignment: .topLeading) {
             ForEach(Array(model.edit.clips.enumerated()), id: \.element.id) { index, clip in
-                ClipBlock(model: model, map: map, index: index, clip: clip, start: model.edit.start(of: index))
+                ClipBlock(model: model, look: look, index: index, clip: clip, start: starts[index]).equatable()
                     .offset(y: main + 4)
             }
-            overlayItems(above: main)
+            overlayItems(look, above: main)
         }
     }
 
-    private func overlayItems(above main: CGFloat) -> some View {
+    private func overlayItems(_ look: BlockLook, above main: CGFloat) -> some View {
         let rows = LayerClip.rows(model.edit.layers).row
         let numbers = model.overlayNumbers
+        let linked = Set(model.edit.sounds.compactMap(\.linkedLayer))
         return ForEach(model.edit.layers) { layer in
             let row = rows[layer.id] ?? 0
             let kind = layer.isFullFrame ? "Cutaway" : "Inset"
-            RangeBlock(model: model, map: map, selection: .layer(layer.id), track: .video,
+            RangeBlock(model: model, look: look, selection: .layer(layer.id), track: .video,
                        first: layer.start, end: layer.stop, title: "Overlay \(numbers[layer.id] ?? 1)", detail: kind,
                        trailing: layer.file.deletingPathExtension().lastPathComponent,
                        style: .raised, symbol: layer.isFullFrame ? "rectangle.fill.on.rectangle.fill" : "pip",
                        spoken: "Overlay \(numbers[layer.id] ?? 1), row \(row + 2), \(kind.lowercased())"
                            + (layer.effects.isEmpty ? "" : layer.effectsBypassed ? ", effects bypassed" : ", with effects")
                            + (layer.linkedClip == nil ? "" : ", linked to its screen clip"),
-                       layerRow: row, linked: model.edit.sounds.contains { $0.linkedLayer == layer.id })
+                       layerRow: row, linked: linked.contains(layer.id)).equatable()
                 .overlay(alignment: .trailing) {
                     if !layer.effects.isEmpty && map.x(layer.stop) - map.x(layer.start) > 90 {
                         EffectsBadge(model: model, item: .layer(layer.id), bypassed: layer.effectsBypassed)
@@ -655,49 +658,106 @@ struct Playhead: View {
 
 // MARK: - Items
 
+/// What every block on the timeline needs from the editor, worked out once each time the timeline is drawn.
+@MainActor
+struct BlockLook {
+    let map: TimelineMap
+    let selected: Set<EditorModel.Selection>
+    /// Linked to the selection: an overlay's sound, or a sound's overlay.
+    let partners: Set<UUID>
+    let groups: [EditorModel.Selection: Int]
+    let inactive: Set<EditorModel.Track>
+    let hidden: Set<EditorModel.Track>
+    let blade: Bool
+
+    init(_ model: EditorModel, map: TimelineMap) {
+        self.map = map
+        selected = model.selectedSet
+        partners = model.linkedToSelection
+        var sizes: [EditorModel.Selection: Int] = [:]
+        for group in model.edit.groups { for item in group where sizes[item] == nil { sizes[item] = group.count } }
+        groups = sizes
+        inactive = model.locked.union(model.collapsed)
+        hidden = model.hidden
+        blade = model.tool == .blade
+    }
+}
+
 /// A zoom or text range: drag the body to move it, drag an edge to trim it.
-struct RangeBlock: View {
+///
+/// There can be hundreds of these, so a block doesn't watch the editor: it's given all it draws, and is drawn again
+/// only when some of that is different. What it draws has to be in `Shown`. Its gestures and menus ask the editor
+/// when they're used.
+struct RangeBlock: View, @MainActor Equatable {
     enum Style { case accent, raised }
 
-    @ObservedObject var model: EditorModel
-    let map: TimelineMap
-    let selection: EditorModel.Selection
-    let track: EditorModel.Track
-    let first: Int
-    let end: Int
-    let title: String
-    let detail: String
-    let trailing: String
-    let style: Style
-    var symbol: String?
-    /// The VoiceOver name, when it should say more than the title.
-    var spoken: String?
-    /// For overlay clips, the row it's shown on: dragging up or down moves it between rows,
-    /// and below the lowest row puts it back on the main row.
-    var layerRow: Int?
-    /// Left out of the video but kept on the track, like a hidden layer.
-    var dimmed = false
-    /// Drawn behind the title, such as a sound item's waveform.
-    var backdrop: AnyView?
-    /// Linked to another item (an overlay and its sound): shows a link mark, and the ring when its partner is selected.
-    var linked = false
+    struct Shown: Equatable {
+        let selection: EditorModel.Selection
+        let track: EditorModel.Track
+        let first: Int
+        let end: Int
+        let x: CGFloat
+        let width: CGFloat
+        let title: String
+        let detail: String
+        let trailing: String
+        let style: Style
+        let symbol: String?
+        /// The VoiceOver name, when it should say more than the title.
+        let spoken: String?
+        /// For overlay clips, the row it's shown on: dragging up or down moves it between rows,
+        /// and below the lowest row puts it back on the main row.
+        let layerRow: Int?
+        /// Left out of the video but kept on the track, like a hidden layer.
+        let dimmed: Bool
+        /// A sound item's waveform, drawn behind the title.
+        let wave: SoundWave?
+        /// Linked to another item (an overlay and its sound): shows a link mark, and the ring when its partner is selected.
+        let linked: Bool
+        let selected: Bool
+        let partnerSelected: Bool
+        let grouped: Int
+        let inactive: Bool
+        let hidden: Bool
+        let blade: Bool
+    }
+
+    let model: EditorModel
+    let shown: Shown
     @State private var dragStart: (Int, Int)?
     @State private var startRow = 0
     @State private var dragY: CGFloat = 0
     @Environment(\.colorSchemeContrast) private var contrast
 
+    init(model: EditorModel, look: BlockLook, selection: EditorModel.Selection, track: EditorModel.Track, first: Int, end: Int,
+         title: String, detail: String, trailing: String, style: Style, symbol: String? = nil, spoken: String? = nil,
+         layerRow: Int? = nil, dimmed: Bool = false, wave: SoundWave? = nil, linked: Bool = false) {
+        self.model = model
+        let x = look.map.x(first)
+        let partner: Bool = switch selection {
+        case .layer(let id), .sound(let id): look.partners.contains(id)
+        default: false
+        }
+        shown = Shown(selection: selection, track: track, first: first, end: end, x: x, width: max(8, look.map.x(end) - x),
+                      title: title, detail: detail, trailing: trailing, style: style, symbol: symbol, spoken: spoken,
+                      layerRow: layerRow, dimmed: dimmed, wave: wave, linked: linked, selected: look.selected.contains(selection),
+                      partnerSelected: partner, grouped: look.groups[selection] ?? 0, inactive: look.inactive.contains(track),
+                      hidden: look.hidden.contains(track), blade: look.blade)
+    }
+
+    static func == (a: RangeBlock, b: RangeBlock) -> Bool { a.model === b.model && a.shown == b.shown }
+
+    private var selection: EditorModel.Selection { shown.selection }
+    private var track: EditorModel.Track { shown.track }
+    private var first: Int { shown.first }
+    private var end: Int { shown.end }
+    private var layerRow: Int? { shown.layerRow }
+    /// As it is now, for a gesture.
+    private var map: TimelineMap { model.map }
+
     var body: some View {
-        let x = map.x(first)
-        let width = max(8, map.x(end) - x)
-        let partnerSelected: Bool = {
-            switch selection {
-            case .layer(let id), .sound(let id): model.linkedToSelection.contains(id)
-            default: false
-            }
-        }()
-        let selected = model.isSelected(selection)
-        let grouped = model.groupSize(of: selection)
-        let inactive = model.inactive(track)
+        let x = shown.x, width = shown.width, selected = shown.selected, grouped = shown.grouped, inactive = shown.inactive
+        let title = shown.title, detail = shown.detail, trailing = shown.trailing, symbol = shown.symbol, linked = shown.linked
         // Narrow blocks drop the trailing note, then the detail; below 72 pt they show only the icon,
         // with the full name in the tooltip and for VoiceOver, rather than clipped text.
         let iconOnly = width < 72
@@ -718,29 +778,29 @@ struct RangeBlock: View {
         .frame(maxWidth: .infinity, alignment: iconOnly ? .center : .leading)
         .foregroundStyle(.primary)
         .frame(width: width, height: 26)
-        .background { backdrop }
+        .background { shown.wave }
         .background(background(selected), in: .rect(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(border(selected), lineWidth: contrast == .increased ? 2 : 1))
         .clipShape(.rect(cornerRadius: 7))
-        .selectionRing(selected || partnerSelected)
+        .selectionRing(selected || shown.partnerSelected)
         .contentShape(Rectangle())
         .onTapGesture(coordinateSpace: .named("timeline")) { location in
             if model.tool == .blade {
                 model.splitItem(selection, at: map.frame(location.x))
                 return
             }
-            guard !inactive else { model.noteInactive(track); return }
+            guard !model.inactive(track) else { model.noteInactive(track); return }
             model.select(selection)
             if model.tool == .framing, case .zoom(let id) = selection { model.framingZoom = id }
         }
         .gesture(drag(.move))
         .overlay(alignment: .leading) { edge(.leading) }
         .overlay(alignment: .trailing) { edge(.trailing) }
-        .opacity((model.hidden.contains(track) ? 0.35 : 1) * (dimmed ? 0.4 : 1))
-        .pointerStyle(inactive ? LockedCursor.style : model.tool == .blade ? BladeCursor.style : nil)
+        .opacity((shown.hidden ? 0.35 : 1) * (shown.dimmed ? 0.4 : 1))
+        .pointerStyle(inactive ? LockedCursor.style : shown.blade ? BladeCursor.style : nil)
         .offset(x: x, y: dragY)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(spoken ?? title)\(linked ? ", linked" : "")\(grouped > 0 ? ", grouped with \(grouped - 1) item\(grouped == 2 ? "" : "s")" : ""), \(shortClock(frames: first)) to \(shortClock(frames: end))")
+        .accessibilityLabel("\(shown.spoken ?? title)\(linked ? ", linked" : "")\(grouped > 0 ? ", grouped with \(grouped - 1) item\(grouped == 2 ? "" : "s")" : ""), \(shortClock(frames: first)) to \(shortClock(frames: end))")
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { model.selection = selection }
         .accessibilityAction(named: "Move earlier 1 frame") { model.selection = selection; model.nudge(-1) }
@@ -813,7 +873,7 @@ struct RangeBlock: View {
 
     /// Every item is tinted with its track's color; the selected one is stronger, inside the green ring.
     private func background(_ selected: Bool) -> AnyShapeStyle {
-        AnyShapeStyle(track.color.opacity(selected ? 0.36 : style == .accent ? 0.24 : 0.17))
+        AnyShapeStyle(track.color.opacity(selected ? 0.36 : shown.style == .accent ? 0.24 : 0.17))
     }
 
     private func border(_ selected: Bool) -> Color {
@@ -822,12 +882,14 @@ struct RangeBlock: View {
 }
 
 /// A clip on the Video track: click to select, Blade-click to split, drag to reorder, drag an edge to trim.
-struct ClipBlock: View {
-    @ObservedObject var model: EditorModel
-    let map: TimelineMap
+/// Like `RangeBlock`, it's given what it draws.
+struct ClipBlock: View, @MainActor Equatable {
+    let model: EditorModel
     let index: Int
     let clip: Clip
     let start: Int
+    private let x: CGFloat, width: CGFloat
+    private let selected: Bool, hidden: Bool, locked: Bool, blade: Bool
     @State private var dragX: CGFloat = 0
     @State private var dragY: CGFloat = 0
     @State private var trimStart: Clip?
@@ -835,10 +897,27 @@ struct ClipBlock: View {
     @State private var trimTargets: [Int] = []
     @Environment(\.colorSchemeContrast) private var contrast
 
+    init(model: EditorModel, look: BlockLook, index: Int, clip: Clip, start: Int) {
+        self.model = model
+        self.index = index
+        self.clip = clip
+        self.start = start
+        x = look.map.x(start)
+        width = max(8, look.map.x(start + clip.count) - x)
+        selected = look.selected.contains(.clip(clip.id))
+        hidden = look.hidden.contains(.video)
+        locked = model.locked.contains(.video)
+        blade = look.blade
+    }
+
+    static func == (a: ClipBlock, b: ClipBlock) -> Bool {
+        a.model === b.model && a.index == b.index && a.clip == b.clip && a.start == b.start && a.x == b.x && a.width == b.width
+            && a.selected == b.selected && a.hidden == b.hidden && a.locked == b.locked && a.blade == b.blade
+    }
+
+    private var map: TimelineMap { model.map }
+
     var body: some View {
-        let x = map.x(start)
-        let width = max(8, map.x(start + clip.count) - x)
-        let selected = model.isSelected(.clip(clip.id))
         ZStack(alignment: .leading) {
             ClipStrip(clip: clip, height: 26)
             HStack(spacing: 4) {
@@ -880,10 +959,10 @@ struct ClipBlock: View {
         .gesture(reorder)
         .overlay(alignment: .leading) { edge(leading: true) }
         .overlay(alignment: .trailing) { edge(leading: false) }
-        .opacity(model.hidden.contains(.video) ? 0.35 : 1)
+        .opacity(hidden ? 0.35 : 1)
         .offset(x: x + dragX, y: dragY < -TimelinePanel.row * 0.3 ? dragY : 0)
         .zIndex(dragX == 0 ? 0 : 1)
-        .pointerStyle(model.locked.contains(.video) ? LockedCursor.style : model.tool == .blade ? BladeCursor.style : nil)
+        .pointerStyle(locked ? LockedCursor.style : blade ? BladeCursor.style : nil)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Clip \(index + 1)\(clip.audio.detached ? ", sound unlinked" : ""), \(shortClock(frames: start)) to \(shortClock(frames: start + clip.count))")
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
@@ -894,7 +973,7 @@ struct ClipBlock: View {
         .accessibilityAction(named: "Move to overlay row") { model.moveClipToOverlay(clip.id) }
         .accessibilityAction(named: "Delete") { model.selection = .clip(clip.id); model.deleteSelection() }
         .contextMenu { ClipMenu(model: model, clip: clip, index: index) }
-        .help(model.tool == .blade ? "Click to split here" : "Drag to reorder, drag up to put it on an overlay row, drag an edge to trim")
+        .help(blade ? "Click to split here" : "Drag to reorder, drag up to put it on an overlay row, drag an edge to trim")
     }
 
     /// Where a clip dragged up starts when one of its edges is near an edit point, and that point.
@@ -970,7 +1049,7 @@ struct ClipBlock: View {
 /// Clicks as rings and shortcuts as key chips, at the moments they happened in the edit.
 struct InputLane: View {
     @ObservedObject var model: EditorModel
-    let map: TimelineMap
+    let look: BlockLook
 
     var body: some View {
         let placed = model.placedEvents
@@ -978,11 +1057,11 @@ struct InputLane: View {
         ZStack(alignment: .topLeading) {
             ForEach(placed) { item in
                 let span = model.inputSpan(item)
-                RangeBlock(model: model, map: map, selection: .input(item.key), track: .input,
+                RangeBlock(model: model, look: look, selection: .input(item.key), track: .input,
                            first: span.first, end: span.end, title: item.click ? (item.event.modifiers.map { "\($0) \(item.event.drag == true ? "Drag" : "Click")" } ?? (item.event.drag == true ? "Drag" : "Click")) : (item.event.keys ?? "Shortcut"),
                            detail: item.hidden ? "Hidden" : "", trailing: "", style: .raised,
                            symbol: item.click ? (item.event.drag == true ? "hand.draw" : "cursorarrow.click") : "keyboard",
-                           spoken: item.event.title + (item.hidden ? ", hidden from video" : ""), dimmed: item.hidden)
+                           spoken: item.event.title + (item.hidden ? ", hidden from video" : ""), dimmed: item.hidden).equatable()
                     .offset(y: 4 + CGFloat(rows[item.key] ?? 0) * TimelinePanel.row)
             }
         }
@@ -1475,7 +1554,7 @@ struct SnapLine: View {
 
 /// VoiceOver actions to move an overlay clip between rows.
 struct LayerRowActions: ViewModifier {
-    @ObservedObject var model: EditorModel
+    let model: EditorModel
     let selection: EditorModel.Selection
 
     func body(content: Content) -> some View {
