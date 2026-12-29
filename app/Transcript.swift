@@ -364,7 +364,66 @@ enum Transcriber {
     /// One track to 16 kHz mono floats in a temporary file, and its level every 10 ms. A watchdog
     /// cancels a read that delivers nothing for 15 s.
     nonisolated private static func read(_ source: UncheckedTrack) throws -> PCM {
-        let rate = 16_000.0
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("demo-it-speech-\(UUID().uuidString).caf")
+        let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let window = Int(rate * Voicing.step)
+        var levels: [Float] = []
+        var sum: Float = 0
+        var count = 0
+        var samples = 0
+        try decode(source) { floats, n in
+            guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)), let channel = pcm.floatChannelData?[0] else { return }
+            pcm.frameLength = AVAudioFrameCount(n)
+            channel.update(from: floats, count: n)
+            for i in 0..<n {
+                sum += floats[i] * floats[i]
+                count += 1
+                if count == window {
+                    levels.append(10 * log10(max(1e-10, sum / Float(window))))
+                    sum = 0; count = 0
+                }
+            }
+            try file.write(from: pcm)
+            samples += n
+        }
+        return PCM(url: url, levels: levels, duration: Double(samples) / rate)
+    }
+
+    /// How loud a track is all through, for finding where words start and end.
+    static func soundMap(_ file: URL, track index: Int) async throws -> SoundMap {
+        let asset = AVURLAsset(url: file)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard index < tracks.count else { throw TranscribeError.noAudio }
+        let wrapped = UncheckedTrack(asset: asset, track: tracks[index])
+        return try await withCheckedThrowingContinuation { done in
+            queue.async {
+                let window = Int(rate * SoundMap.step)
+                var plain: [Float] = [], lifted: [Float] = []
+                var a: Float = 0, b: Float = 0, last: Float = 0, count = 0
+                do {
+                    try decode(wrapped) { floats, n in
+                        for i in 0..<n {
+                            let x = floats[i], high = x - 0.97 * last
+                            last = x
+                            a += x * x; b += high * high
+                            count += 1
+                            if count == window {
+                                plain.append(a / Float(window)); lifted.append(b / Float(window))
+                                a = 0; b = 0; count = 0
+                            }
+                        }
+                    }
+                    done.resume(returning: SoundMap(plain: plain, lifted: lifted))
+                } catch { done.resume(throwing: error) }
+            }
+        }
+    }
+
+    nonisolated private static let rate = 16_000.0
+
+    /// Decodes one track to 16 kHz mono floats, handing them over as they come.
+    nonisolated private static func decode(_ source: UncheckedTrack, each: (UnsafePointer<Float>, Int) throws -> Void) throws {
         guard let reader = try? AVAssetReader(asset: source.asset) else { throw TranscribeError.unreadable("") }
         let output = AVAssetReaderTrackOutput(track: source.track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
@@ -375,9 +434,6 @@ enum Transcriber {
         guard reader.canAdd(output) else { throw TranscribeError.unreadable("") }
         reader.add(output)
         guard reader.startReading() else { throw TranscribeError.unreadable(reader.error?.localizedDescription ?? "") }
-        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("demo-it-speech-\(UUID().uuidString).caf")
-        let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         let delivered = Counter()
         let watch = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         watch.schedule(deadline: .now() + 15, repeating: 15)
@@ -389,11 +445,6 @@ enum Transcriber {
         }
         watch.resume()
         defer { watch.cancel() }
-        let window = Int(rate * Voicing.step)
-        var levels: [Float] = []
-        var sum: Float = 0
-        var count = 0
-        var samples = 0
         while let buffer = output.copyNextSampleBuffer() {
             delivered.add()
             guard let block = buffer.dataBuffer else { continue }
@@ -402,24 +453,9 @@ enum Transcriber {
             guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length,
                                               dataPointerOut: &pointer) == noErr, let pointer, length >= 4 else { continue }
             let n = length / 4
-            guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)), let channel = pcm.floatChannelData?[0] else { continue }
-            pcm.frameLength = AVAudioFrameCount(n)
-            pointer.withMemoryRebound(to: Float.self, capacity: n) { floats in
-                channel.update(from: floats, count: n)
-                for i in 0..<n {
-                    sum += floats[i] * floats[i]
-                    count += 1
-                    if count == window {
-                        levels.append(10 * log10(max(1e-10, sum / Float(window))))
-                        sum = 0; count = 0
-                    }
-                }
-            }
-            try file.write(from: pcm)
-            samples += n
+            try pointer.withMemoryRebound(to: Float.self, capacity: n) { try each($0, n) }
         }
-        if reader.status == .failed { throw TranscribeError.unreadable(reader.error?.localizedDescription ?? "") }
-        return PCM(url: url, levels: levels, duration: Double(samples) / rate)
+        if reader.status != .completed { throw TranscribeError.unreadable(reader.error?.localizedDescription ?? "") }
     }
 
     private final class Counter: @unchecked Sendable {
@@ -445,6 +481,8 @@ final class TranscriptStore: ObservableObject {
 
     @Published private(set) var transcripts: [URL: SourceTranscript] = [:]
     @Published private(set) var states: [URL: SourceState] = [:]
+    /// How loud each transcribed source is, measured each time the app runs. Cuts find word edges in it.
+    @Published private(set) var maps: [URL: SoundMap] = [:]
     @Published private(set) var modelState: ModelState = .checking
     /// Goes up whenever a transcript arrives or goes, so views can tell the words changed.
     @Published private(set) var revision = 0
@@ -487,6 +525,7 @@ final class TranscriptStore: ObservableObject {
         let list = Array(Set(files.map(\.standardizedFileURL))).sorted { $0.path < $1.path }
         guard list != sources else { return }
         sources = list
+        defer { measure() }
         for file in list where states[file] == nil {
             if let saved = SourceTranscript.load(for: file) {
                 if isComputerSound(file) && !includeComputerSound { states[file] = .computerSound; continue }
@@ -499,6 +538,30 @@ final class TranscriptStore: ObservableObject {
         }
         pump()
     }
+
+    private var measuring: Task<Void, Never>?
+    private var unmeasurable: Set<URL> = []
+
+    private var toMeasure: URL? { sources.first { transcripts[$0] != nil && maps[$0] == nil && !unmeasurable.contains($0) } }
+    /// Cuts made now would go by the reported times, because a source is still being measured.
+    var isMeasuring: Bool { toMeasure != nil }
+
+    /// Measures the sound of every transcribed source, one after the other.
+    private func measure() {
+        guard measuring == nil, toMeasure != nil else { return }
+        measuring = Task {
+            while let file = toMeasure, let track = transcripts[file]?.track {
+                do { maps[file] = try await Transcriber.soundMap(file, track: track) } catch {
+                    NSLog("demo it: couldn't measure %@: %@", file.lastPathComponent, String(describing: error))
+                    unmeasurable.insert(file)
+                }
+            }
+            measuring = nil
+        }
+    }
+
+    /// Waits until every source's sound is known.
+    func measured() async { measure(); await measuring?.value }
 
     func transcript(for file: URL) -> SourceTranscript? { transcripts[file.standardizedFileURL] }
     func state(for file: URL) -> SourceState? { states[file.standardizedFileURL] }
@@ -594,6 +657,7 @@ final class TranscriptStore: ObservableObject {
                 }
             }
             self.worker = nil
+            self.measure()
             self.pump()
         }
     }
@@ -927,7 +991,8 @@ extension EditorModel {
     }
 
     /// Cuts edit ranges from every track in one undo step, then refreshes captions made from the words.
-    func rippleCut(_ ranges: [(Int, Int)], what: String) {
+    /// - Parameter auto: removing pauses or fillers. The pieces it leaves then change together (see `changesTogether`).
+    func rippleCut(_ ranges: [(Int, Int)], what: String, auto: Bool = false, note: String = "") {
         guard !locked.contains(.video) else { noteInactive(.video); status = "Unlock the Video track to cut."; return }
         let merged = Self.merge(ranges)
         guard !merged.isEmpty else { status = "Nothing to cut there."; return }
@@ -935,14 +1000,20 @@ extension EditorModel {
         player.pause()
         let store = transcripts.transcripts
         change { edit in
+            if auto { edit.autoCut = true } else if edit.autoCut == nil, edit.madeCuts.isEmpty { edit.autoCut = false }
             for (a, b) in merged.reversed() { edit.rippleDelete(a, b) }
             edit.refreshCaptionText(TranscriptLayout.tokens(edit: edit, transcripts: store, pause: .infinity, cut: false))
         }
         validateAfterRipple()
         seek(min(merged.first!.0, max(0, edit.count - 1)))
-        let message = "Cut \(what) · \(String(format: "%.1f", Double(total) / Double(frameRate))) s"
+        let message = "Cut \(what) · \(String(format: "%.1f", Double(total) / Double(frameRate))) s" + note
         status = message
         AccessibilityNotification.Announcement(message).post()
+    }
+
+    /// What cutting these would take out, with the edges found in the sound.
+    func plan(_ run: [WordToken], in tokens: [WordToken]) -> PlannedCut? {
+        TranscriptLayout.plan(run, in: tokens, edit: edit, transcripts: transcripts.transcripts, maps: transcripts.maps)
     }
 
     static func merge(_ ranges: [(Int, Int)]) -> [(Int, Int)] {
@@ -953,7 +1024,7 @@ extension EditorModel {
         return out
     }
 
-    private func validateAfterRipple() {
+    func validateAfterRipple() {
         let all = selectedSet.filter { item in
             switch item {
             case .clip(let id): edit.clips.contains { $0.id == id }
@@ -971,11 +1042,11 @@ extension EditorModel {
 
     /// Cuts the words and pauses among `run` (cut words in it are skipped).
     func cutWords(_ run: [WordToken], in tokens: [WordToken]) {
-        guard let range = TranscriptLayout.cutRange(run, in: tokens) else { status = "Nothing to cut there."; return }
+        guard let cut = plan(run, in: tokens) else { status = "Nothing to cut there."; return }
         let words = run.filter { $0.kind == .word }.count
         let pauses = run.filter { $0.kind == .pause }.count
         let what = words > 0 ? "\(words) word\(words == 1 ? "" : "s")" : "\(pauses) pause\(pauses == 1 ? "" : "s")"
-        rippleCut([range], what: what)
+        rippleCut([cut.range], what: what, note: cut.joined ? ". The words run together there, so listen to the cut." : "")
     }
 
     /// Brings cut words back, by lengthening the clip beside them. Cut words not from a main clip can't
@@ -984,10 +1055,11 @@ extension EditorModel {
         let cut = run.filter { $0.kind == .cut && $0.main && $0.file != nil }
         guard !cut.isEmpty else { status = "Select a crossed-out word to bring it back."; return }
         guard !locked.contains(.video) else { noteInactive(.video); status = "Unlock the Video track to restore."; return }
+        var next = edit
+        // Last first: each restore moves what comes after it.
+        for range in restoreRanges(cut).reversed() { next.restore(range.file, range.first, range.end) }
         checkpoint()
-        // One at a time, last first: each restore moves what comes after it. One restore can bring back
-        // its neighbours too, when the clip it lengthens reaches them.
-        for token in cut.sorted(by: { $0.sourceStart > $1.sourceStart }) { _ = restore(token) }
+        edit = next
         let store = transcripts.transcripts
         edit.refreshCaptionText(TranscriptLayout.tokens(edit: edit, transcripts: store, pause: .infinity, cut: false))
         let stillCut = Set(TranscriptLayout.tokens(edit: edit, transcripts: store, pause: .infinity).filter { $0.kind == .cut }.map(\.key))
@@ -997,46 +1069,69 @@ extension EditorModel {
         AccessibilityNotification.Announcement(message).post()
     }
 
-    /// Lengthens the clip that ends just before the word (or starts just after it) to take it back in.
-    private func restore(_ token: WordToken) -> Bool {
-        guard let file = token.file, let transcript = transcripts.transcript(for: file) else { return false }
+    /// The source frames that bring these cut words back, a run of neighbours at a time. All that was cut comes back
+    /// with the last of its words; otherwise only the words asked for, up to the quiet around them.
+    private func restoreRanges(_ cut: [WordToken]) -> [(file: URL, first: Int, end: Int)] {
         let fps = Double(frameRate)
-        let mid = (token.sourceStart + token.sourceEnd) / 2 * fps
-        let words = transcript.words
-        let same = edit.clips.indices.filter { edit.clips[$0].file.standardizedFileURL == file && !edit.clips[$0].audio.detached }
-        let length = sourceLengths[edit.clips.first { $0.file.standardizedFileURL == file }?.file ?? file] ?? Int((transcript.duration * fps).rounded(.down))
-        if let a = same.filter({ Double(edit.clips[$0].end) <= mid }).max(by: { edit.clips[$0].end < edit.clips[$1].end }) {
-            // Up to the next word's start, or to the next clip when it carries on from the same source.
-            let nextWord = token.index + 1 < words.count ? Int((words[token.index + 1].start * fps).rounded(.down)) : length
-            var target = max(Int((token.sourceEnd * fps).rounded(.up)), nextWord)
-            let b = a + 1 < edit.clips.count ? a + 1 : nil
-            let joins = b.map { edit.clips[$0].file.standardizedFileURL == file && edit.clips[$0].first >= edit.clips[a].end } ?? false
-            if joins, let b { target = min(target, edit.clips[b].first) }
-            target = min(target, length)
-            let grow = target - edit.clips[a].end
-            guard grow > 0 else { return false }
-            let p = edit.start(of: a) + edit.clips[a].count
-            edit.rippleOpen(at: p, length: grow)
-            edit.clips[a].end = target
-            // Joined back into one, unless they've been placed differently since.
-            if joins, let b, edit.clips[a].end >= edit.clips[b].first, edit.clips[a].placement == edit.clips[b].placement {
-                let tail = edit.clips[b]
-                edit.clips[a].end = tail.end
-                edit.clips[a].audio.fadeOut = tail.audio.fadeOut
-                edit.clips.remove(at: b)
-                for i in edit.layers.indices where edit.layers[i].linkedClip == tail.id { edit.layers[i].linkedClip = edit.clips[a].id }
+        var out: [(file: URL, first: Int, end: Int)] = []
+        for (file, tokens) in Dictionary(grouping: cut, by: { $0.file! }) {
+            guard let transcript = transcripts.transcript(for: file) else { continue }
+            let words = transcript.words
+            let map = transcripts.maps[file]
+            let clips = edit.clips.filter { $0.file.standardizedFileURL == file && !$0.audio.detached }
+            func shown(_ i: Int) -> Bool {
+                let mid = (words[i].start + words[i].end) / 2 * fps
+                return clips.contains { mid >= Double($0.first) && mid < Double($0.end) }
             }
-            return true
+            let length = clips.first.flatMap { sourceLengths[$0.file] } ?? Int((transcript.duration * fps).rounded(.down))
+            var runs: [[Int]] = []
+            for i in tokens.map(\.index).sorted() where words.indices.contains(i) {
+                if let last = runs.last?.last, i == last + 1 { runs[runs.count - 1].append(i) } else { runs.append([i]) }
+            }
+            for run in runs {
+                let a = run.first!, b = run.last!
+                let mid = (words[a].start + words[a].end) / 2 * fps
+                // What was cut here runs from the clip before to the clip after.
+                let low = clips.map(\.end).filter { Double($0) <= mid }.max(), high = clips.map(\.first).filter { Double($0) >= mid }.min()
+                var first: Int, end: Int
+                if a == 0 || shown(a - 1), let low { first = low } else {
+                    let e = map.map { CutPlanner(map: $0).edges(before: a > 0 ? words[a - 1] : nil, cut: [words[a]], after: nil) }
+                    let quiet = e.map { a > 0 ? max($0.lastEnd, $0.cutFrom - 0.06) : $0.cutFrom - 0.06 } ?? words[a].start - 0.05
+                    first = max(low ?? 0, Int((quiet * fps).rounded(.down)))
+                }
+                if b == words.count - 1 || shown(b + 1), let high { end = high } else {
+                    let e = map.map { CutPlanner(map: $0).edges(before: nil, cut: [words[b]], after: b + 1 < words.count ? words[b + 1] : nil) }
+                    let quiet = e.map { b + 1 < words.count ? min($0.nextStart, $0.cutTo + 0.06) : $0.cutTo + 0.06 } ?? words[b].end + 0.05
+                    end = min(high ?? length, Int((quiet * fps).rounded(.up)))
+                }
+                first = max(0, first); end = min(end, max(length, first))
+                if end > first { out.append((file, first, end)) }
+            }
         }
-        if let b = same.filter({ Double(edit.clips[$0].first) >= mid }).min(by: { edit.clips[$0].first < edit.clips[$1].first }) {
-            let previousWord = token.index > 0 ? Int((words[token.index - 1].end * fps).rounded(.up)) : 0
-            let target = max(0, min(Int((token.sourceStart * fps).rounded(.down)), previousWord))
-            let grow = edit.clips[b].first - target
-            guard grow > 0 else { return false }
-            edit.rippleOpen(at: edit.start(of: b), length: grow)
-            edit.clips[b].first = target
-            return true
+        // In edit order, so the later ones can go first.
+        func place(_ r: (file: URL, first: Int, end: Int)) -> Int {
+            edit.clips.firstIndex { $0.file.standardizedFileURL == r.file && $0.first >= r.end } ?? edit.clips.count
         }
-        return false
+        return out.sorted { (place($0), $0.first) < (place($1), $1.first) }
+    }
+}
+
+extension Edit {
+    /// Brings source frames `first..<end` back beside the clip they were cut from, on every track that was cut there.
+    mutating func restore(_ file: URL, _ first: Int, _ end: Int) {
+        let same = clips.indices.filter { clips[$0].file.standardizedFileURL == file && !clips[$0].audio.detached }
+        if let a = same.filter({ clips[$0].end <= first }).max(by: { clips[$0].end < clips[$1].end }) {
+            let from = clips[a].end, id = clips[a].id
+            let p = start(of: a + 1), next = a + 1 < clips.count ? clips[a + 1].id : nil
+            openTail(a, end - from)
+            // Joined back into one where nothing is missing any more.
+            if a + 1 < clips.count, clips[a + 1].id == next { joinPieces(a) }
+            // Words before these stay cut.
+            if first - from > 0, clips.contains(where: { $0.id == id }) { rippleDelete(p, p + first - from) }
+        } else if let b = same.filter({ clips[$0].first >= end }).min(by: { clips[$0].first < clips[$1].first }) {
+            let to = clips[b].first, p = start(of: b)
+            openHead(b, to - first)
+            if to - end > 0 { rippleDelete(p + end - first, p + to - first) }
+        }
     }
 }

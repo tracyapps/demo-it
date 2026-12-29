@@ -56,6 +56,8 @@ targets:
       - path: ClipPlacement.swift
       - path: ClipStage.swift
       - path: OverlayPicking.swift
+      - path: Cuts.swift
+      - path: Together.swift
       # Made by app/ffmpeg/build.sh and not in Git. Run that once before the first build.
       - path: ffmpeg/bin/ffmpeg
         optional: true

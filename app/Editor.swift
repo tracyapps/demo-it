@@ -117,6 +117,7 @@ final class EditorModel: ObservableObject {
             // Linked camera takes follow their clips. Setting `edit` here calls this again, once.
             if !linking {
                 linking = true
+                if sharing { shareLooks(from: oldValue) }
                 edit.followLinks(from: oldValue)
                 linking = false
             }
@@ -128,6 +129,16 @@ final class EditorModel: ObservableObject {
         }
     }
     private var linking = false
+    /// Off while the whole edit is swapped (undo, opening a project), which isn't a change to pass on.
+    var sharing = true
+    /// The last change to a piece of a recording that its other pieces don't have, for Apply to All.
+    @Published var lookChange: LookChange?
+    /// The piece being changed on its own while the others change together.
+    @Published var onlyThis: UUID?
+    /// The cut picked in the transcript, by the clip before it.
+    @Published var pickedCut: UUID?
+    /// Playing around a cut, to hear it.
+    var listening: Task<Void, Never>?
     private var wordsOnly = false
     /// Changes step or page text without rebuilding the video preview.
     func changeWords(_ body: (inout Edit) -> Void) {
@@ -157,6 +168,7 @@ final class EditorModel: ObservableObject {
         didSet {
             arrowsMove = false   // The preview takes them back when it's the one picking.
             if !keepExtra && !extra.isEmpty { extra = [] }
+            if selection != oldValue { onlyThis = nil }
             endCropIfAway()
         }
     }
@@ -605,7 +617,7 @@ final class EditorModel: ObservableObject {
     var visibleWidth: CGFloat = 900
     private var undoStack: [(edit: Edit, project: UUID)] = []
     private var redoStack: [(edit: Edit, project: UUID)] = []
-    private var renderTask: Task<Void, Never>?
+    private(set) var renderTask: Task<Void, Never>?
     private var observer: Any?
     var scrubbing = false { didSet { if scrubbing { arrowsMove = false } } }
 
@@ -1013,7 +1025,10 @@ final class EditorModel: ObservableObject {
     /// Undo can reach back past New Project and Open. The project it returns to gets its own file back, so it's never
     /// saved over the one that was open.
     private func restore(_ state: (edit: Edit, project: UUID)) {
+        sharing = false
         edit = state.edit
+        sharing = true
+        lookChange = nil
         guard state.project != project else { return }
         project = state.project
         fileURL = projectFiles[project]
@@ -2062,7 +2077,10 @@ final class EditorModel: ObservableObject {
         if opened.name == nil { opened.name = url.deletingPathExtension().lastPathComponent }
         checkpoint()
         project = UUID()
+        sharing = false
         edit = opened
+        sharing = true
+        lookChange = nil
         // Changing the shape needs every overlay's size, and nothing else asks for them all.
         for layer in opened.layers { _ = sourceSize(layer.file) }
         // An old .json edit is read but not written over: the next Save asks for a .demoit name.

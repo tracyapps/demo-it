@@ -11,12 +11,14 @@
 		152559D76CA038655C14D752 /* Licenses in Resources */ = {isa = PBXBuildFile; fileRef = 64052D6ACBD606C2851A3692 /* Licenses */; };
 		1797E2D460D802CBBB63B19B /* TutorialPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6644113DDBABF8B7140B8753 /* TutorialPage.swift */; };
 		19FEFF158034C69C97282ABF /* FontChooser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78FA88D962889662ED0E105F /* FontChooser.swift */; };
+		1FAB11477F3706BB077842A5 /* Cuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC0FD65394FD283117F4A9E /* Cuts.swift */; };
 		225694EF39C00130A86D428B /* Effects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16215E8B8B088DD7850312F8 /* Effects.swift */; };
 		266BCFBE0C0B9EEE7BD2270C /* Setup.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1B8FB1F17FE7134F8EB4A2 /* Setup.swift */; };
 		2C741DF3C4F13D63F423FC7A /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E860CB5BDA678BDDA9BAD85 /* Settings.swift */; };
 		3380B1D7313F2D2909752908 /* Welcome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C396CBD518531EC17479BB7 /* Welcome.swift */; };
 		34ECA9AEA95E8BAD9524CBF7 /* Updater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AE82D5F59E241DEE6F0ADA6 /* Updater.swift */; };
 		360B5713FE75BED40B009BDF /* VideoShape.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CCA3F37DEF3A86B33868E96 /* VideoShape.swift */; };
+		392190EBE638E20EAC9CD51B /* Together.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF5601F47D33847ABEE7D9A /* Together.swift */; };
 		3A51AF7B1485A663250FFEF5 /* Panel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7314DC03080AE47FB8803374 /* Panel.swift */; };
 		4BCBF22D211CF654A738ABA8 /* ClipStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79D1933397082CF9A62E36C1 /* ClipStage.swift */; };
 		5D3E9203A3FA1BBE875DF57E /* Feedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C8EE5EF1C4CB7258006FD6C /* Feedback.swift */; };
@@ -96,11 +98,13 @@
 		9B3BD64D2D5F90A1095E2DAD /* Timeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timeline.swift; sourceTree = "<group>"; };
 		9C679994D12DD86F9148CBDB /* Steps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Steps.swift; sourceTree = "<group>"; };
 		ABD778EE802B5BFA1026640A /* Captions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Captions.swift; sourceTree = "<group>"; };
+		AEC0FD65394FD283117F4A9E /* Cuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Cuts.swift; sourceTree = "<group>"; };
 		B98236AF1DD0132601C49766 /* Audio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Audio.swift; sourceTree = "<group>"; };
 		C04FF3C0F2AA1277539FA870 /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
 		D318BD48D9CB5817B1AE5D68 /* ProjectCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectCopy.swift; sourceTree = "<group>"; };
 		DDAA462577FCA5DCDD27800F /* OverlayPicking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayPicking.swift; sourceTree = "<group>"; };
 		F850651040277FD6E20A7D87 /* EditorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorViews.swift; sourceTree = "<group>"; };
+		FAF5601F47D33847ABEE7D9A /* Together.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Together.swift; sourceTree = "<group>"; };
 		FE1B8FB1F17FE7134F8EB4A2 /* Setup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Setup.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -164,6 +168,7 @@
 				8637D43040B8597F67EA36FD /* ClipPlacement.swift */,
 				79D1933397082CF9A62E36C1 /* ClipStage.swift */,
 				7CC28E2DC7E6A5863FF9CD22 /* Compositor.swift */,
+				AEC0FD65394FD283117F4A9E /* Cuts.swift */,
 				4C6394972F3FDEC56DBE261B /* DemoIt.entitlements */,
 				42D7D82155328AFEAADB51D4 /* DemoIt.swift */,
 				052DB79C68DD8B6C864C6CE3 /* Editor.swift */,
@@ -184,6 +189,7 @@
 				9C679994D12DD86F9148CBDB /* Steps.swift */,
 				48179D7D269B9B20D11A7D30 /* StepsView.swift */,
 				9B3BD64D2D5F90A1095E2DAD /* Timeline.swift */,
+				FAF5601F47D33847ABEE7D9A /* Together.swift */,
 				894A148D362A33E9D37AF176 /* Transcript.swift */,
 				51FA6151091ED6703B46F60E /* TranscriptView.swift */,
 				6644113DDBABF8B7140B8753 /* TutorialPage.swift */,
@@ -285,6 +291,7 @@
 				F71E40E5BEA0424554CD006F /* ClipPlacement.swift in Sources */,
 				4BCBF22D211CF654A738ABA8 /* ClipStage.swift in Sources */,
 				E401B4C3DE12C880D0D2CA36 /* Compositor.swift in Sources */,
+				1FAB11477F3706BB077842A5 /* Cuts.swift in Sources */,
 				D01B4912F7B8BDF9592535C2 /* DemoIt.swift in Sources */,
 				CFDF30C743E945C42A649655 /* Editor.swift in Sources */,
 				EF00C83D5329B250B242B9AF /* EditorViews.swift in Sources */,
@@ -301,6 +308,7 @@
 				A63B8F6872201DDA838A4D90 /* Steps.swift in Sources */,
 				7775B91D4703D5599B3D51EC /* StepsView.swift in Sources */,
 				A91B89B983E68B675A79E8FB /* Timeline.swift in Sources */,
+				392190EBE638E20EAC9CD51B /* Together.swift in Sources */,
 				F90D5D257FB3F4CA21062304 /* Transcript.swift in Sources */,
 				D1DFBAEC0F67C96DE4A6E571 /* TranscriptView.swift in Sources */,
 				1797E2D460D802CBBB63B19B /* TutorialPage.swift in Sources */,

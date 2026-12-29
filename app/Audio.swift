@@ -724,3 +724,80 @@ struct AudioControls: View {
         }
     }
 }
+
+// MARK: - Cuts
+
+/// Short fades where the sound is cut, so joins don't click. AVFoundation's own volume ramps can't do this: it takes
+/// about 25 ms to go from full to silent however short the ramp, which would eat into the words beside a cut. This
+/// changes the samples as they play, in the one mix the preview and the export share.
+final class CutFades: Sendable {
+    /// Enough not to click, too short to hear.
+    static let seconds = 0.005
+
+    /// Edit times where a track's sound breaks off, and where it comes in again.
+    private let outs: [Double], ins: [Double]
+
+    init(outs: [Double], ins: [Double]) { self.outs = outs.sorted(); self.ins = ins.sorted() }
+
+    func gain(at t: Double) -> Float {
+        var g = 1.0
+        // The first break at or after this moment, and the last start at or before it.
+        let o = Self.count(outs, below: t)
+        if o < outs.count, outs[o] - t < Self.seconds { g = (outs[o] - t) / Self.seconds }
+        let i = Self.count(ins, below: t + 1e-9) - 1
+        if i >= 0, t - ins[i] < Self.seconds { g = min(g, (t - ins[i]) / Self.seconds) }
+        return Float(max(0, g))
+    }
+
+    /// Whether a stretch has anything to fade.
+    private func touches(_ a: Double, _ b: Double) -> Bool {
+        let o = Self.count(outs, below: a), i = Self.count(ins, below: a - Self.seconds)
+        return (o < outs.count && outs[o] - Self.seconds < b) || (i < ins.count && ins[i] < b)
+    }
+
+    private static func count(_ list: [Double], below t: Double) -> Int {
+        var lo = 0, hi = list.count
+        while lo < hi { let m = (lo + hi) / 2; if list[m] < t { lo = m + 1 } else { hi = m } }
+        return lo
+    }
+
+    /// A tap that applies the fades to one track.
+    func tap() -> MTAudioProcessingTap? {
+        var callbacks = MTAudioProcessingTapCallbacks(
+            version: kMTAudioProcessingTapCallbacksVersion_0,
+            clientInfo: Unmanaged.passRetained(Playing(self)).toOpaque(),
+            init: { _, info, storage in storage.pointee = info },
+            finalize: { tap in Unmanaged<Playing>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release() },
+            prepare: { tap, _, format in
+                Unmanaged<Playing>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue().format = format.pointee
+            },
+            unprepare: nil,
+            process: { tap, frames, _, buffers, framesOut, flagsOut in
+                var range = CMTimeRange.zero
+                guard MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, &range, framesOut) == noErr, range.start.isNumeric else { return }
+                let me = Unmanaged<Playing>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                let format = me.format, start = range.start.seconds, step = 1 / format.mSampleRate, n = framesOut.pointee
+                guard format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32,
+                      me.fades.touches(start, start + Double(n) * step) else { return }
+                for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
+                    guard let samples = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                    let channels = Int(buffer.mNumberChannels)
+                    for i in 0..<min(n, Int(buffer.mDataByteSize) / 4 / max(1, channels)) {
+                        let g = me.fades.gain(at: start + Double(i) * step)
+                        if g < 1 { for c in 0..<channels { samples[i * channels + c] *= g } }
+                    }
+                }
+            })
+        var made: MTAudioProcessingTap?
+        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &made)
+        if status != noErr { Unmanaged<Playing>.fromOpaque(callbacks.clientInfo!).release() }
+        return made
+    }
+
+    /// One playing track's state.
+    private final class Playing {
+        let fades: CutFades
+        var format = AudioStreamBasicDescription()
+        init(_ fades: CutFades) { self.fades = fades }
+    }
+}

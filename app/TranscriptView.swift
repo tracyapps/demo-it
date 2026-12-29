@@ -18,7 +18,7 @@ struct TranscriptPanel: View {
         _store = ObservedObject(wrappedValue: model.transcripts)
     }
 
-    enum Review: String, Identifiable { case pauses, fillers; var id: String { rawValue } }
+    enum Review: String, Identifiable { case pauses, fillers, clipped; var id: String { rawValue } }
 
     var body: some View {
         let tokens = cache.tokens(model: model, store: store, pause: pause, showCut: !hideCut)
@@ -35,8 +35,10 @@ struct TranscriptPanel: View {
                     if tokens.isEmpty {
                         ScrollView { emptyNote.padding(.horizontal, 16).padding(.top, 8) }
                     } else {
-                        TranscriptText(model: model, tokens: tokens, labels: TranscriptLayout.placements(model.edit).map(\.label))
+                        TranscriptText(model: model, tokens: tokens, labels: TranscriptLayout.placements(model.edit).map(\.label),
+                                       cuts: hideCut ? [] : model.edit.madeCuts)
                             .padding(.leading, 10).padding(.trailing, 4).padding(.bottom, 8)
+                        if let cut = model.edit.madeCuts.first(where: { $0.id == model.pickedCut }) { CutBar(model: model, cut: cut) }
                     }
                 }
             }
@@ -75,6 +77,9 @@ struct TranscriptPanel: View {
                         Toggle(String(format: "%.2g s", v), isOn: Binding(get: { abs(pause - v) < 0.001 }, set: { if $0 { pause = v } }))
                     }
                 }
+                Divider()
+                Button("Fix Clipped Words…") { review = .clipped }
+                    .disabled(model.edit.madeCuts.isEmpty || model.locked.contains(.video))
                 Divider()
                 Picker("Language", selection: $store.localeID) {
                     Text("System Language").tag("")
@@ -209,9 +214,9 @@ extension EditorModel {
     }
 
     /// Voiced stretches no word covers, in edit seconds: likely fillers the transcriber left out.
-    func unwordedSounds() -> [(start: Double, end: Double)] {
+    func unwordedSounds() -> [(start: Double, end: Double, cut: PlannedCut)] {
         let fps = Double(frameRate)
-        var out: [(Double, Double)] = []
+        var out: [(Double, Double, PlannedCut)] = []
         for place in TranscriptLayout.placements(edit) {
             guard let t = transcripts.transcript(for: place.file) else { continue }
             for sound in t.sounds where sound.count == 2 {
@@ -219,7 +224,11 @@ extension EditorModel {
                 guard mid >= Double(place.first), mid < Double(place.end) else { continue }
                 let s = (Double(place.start) + sound[0] * fps - Double(place.first)) / fps
                 let e = (Double(place.start) + sound[1] * fps - Double(place.first)) / fps
-                out.append((max(Double(place.start) / fps, s), min(Double(place.start + place.end - place.first) / fps, e)))
+                let a = max(place.start, Int(((s - 0.02) * fps).rounded(.down))), b = min(place.start + place.end - place.first, Int(((e + 0.02) * fps).rounded(.up)))
+                let map = transcripts.maps[place.file.standardizedFileURL]
+                guard let cut = map.map({ TranscriptLayout.plan(sound: (sound[0], sound[1]), in: place, words: t.words, map: $0) })
+                        ?? PlannedCut(first: a, end: b) else { continue }
+                out.append((max(Double(place.start) / fps, s), min(Double(place.start + place.end - place.first) / fps, e), cut))
             }
         }
         return out.sorted { $0.0 < $1.0 }
@@ -243,15 +252,20 @@ struct TranscriptReview: View {
         let start: Double
         let range: (Int, Int)
         let preset: Bool
+        var clipped: ClippedCut?
     }
 
-    private var candidates: [Candidate] {
+    @State private var list: [Candidate] = []
+    @State private var ready = false
+
+    /// Found once the sound has been measured, and again when the length changes.
+    private func findCandidates() -> [Candidate] {
         let tokens = model.transcriptTokens(pause: kind == .pauses ? longer : .infinity, cut: false)
         let fps = Double(frameRate)
         switch kind {
         case .pauses:
             return tokens.filter { $0.kind == .pause }.compactMap { t in
-                guard let r = TranscriptLayout.cutRange([t], in: tokens) else { return nil }
+                guard let r = model.plan([t], in: tokens)?.range else { return nil }
                 let before = tokens.last { $0.kind == .word && $0.end <= t.start }?.text ?? "Start"
                 let after = tokens.first { $0.kind == .word && $0.start >= t.end }?.text ?? "end"
                 return Candidate(id: t.id, title: String(format: "%.1f s pause", t.end - t.start),
@@ -260,24 +274,32 @@ struct TranscriptReview: View {
             }
         case .fillers:
             let words: [Candidate] = tokens.filter { $0.kind == .word && $0.filler }.compactMap { t in
-                guard let r = TranscriptLayout.cutRange([t], in: tokens) else { return nil }
-                return Candidate(id: t.id, title: "“\(t.text)”", detail: "at \(shortClock(frames: Int(t.start * fps)))",
-                                 start: t.start, range: r, preset: true)
+                guard let cut = model.plan([t], in: tokens) else { return nil }
+                return Candidate(id: t.id, title: "“\(t.text)”",
+                                 detail: (cut.joined ? "Runs into the word beside it · " : "") + "at \(shortClock(frames: Int(t.start * fps)))",
+                                 start: t.start, range: cut.range, preset: !cut.joined)
             }
             let sounds: [Candidate] = model.unwordedSounds().map { s in
-                let a = max(0, Int(((s.start - 0.02) * fps).rounded(.down))), b = Int(((s.end + 0.02) * fps).rounded(.up))
+                let a = Int((s.start * fps).rounded(.down))
                 return Candidate(id: "sound@\(a)", title: String(format: "Sound without words, %.1f s", s.end - s.start),
-                                 detail: "Maybe an “um” · at \(shortClock(frames: a))", start: s.start, range: (a, b), preset: false)
+                                 detail: (s.cut.joined ? "Runs into the word beside it" : "Maybe an “um”") + " · at \(shortClock(frames: a))",
+                                 start: s.start, range: s.cut.range, preset: false)
             }
             return (words + sounds).sorted { $0.start < $1.start }
+        case .clipped:
+            return model.clippedCuts().map { c in
+                let back = 1000 * (c.tail + c.head) / Int(frameRate)
+                return Candidate(id: c.id.uuidString, title: "\(c.before) … \(c.after)",
+                                 detail: "\(c.unsure ? "Maybe an “um” run into the word" : c.tail > 0 && c.head > 0 ? "Both words lose" : c.tail > 0 ? "“\(c.before)” loses its end" : "“\(c.after)” loses its start") · \(back) ms back · at \(shortClock(frames: c.cut.at))",
+                                 start: Double(c.cut.at) / fps, range: (c.cut.at, c.cut.at), preset: !c.unsure, clipped: c)
+            }
         }
     }
 
     var body: some View {
-        let list = candidates
         let picked = list.filter { isOn($0) }
         VStack(alignment: .leading, spacing: 12) {
-            Text(kind == .pauses ? "Remove Pauses" : "Remove Fillers").font(.headline)
+            Text(kind == .pauses ? "Remove Pauses" : kind == .fillers ? "Remove Fillers" : "Fix Clipped Words").font(.headline)
             if kind == .pauses {
                 HStack {
                     Text("Pauses longer than").foregroundStyle(.secondary)
@@ -290,12 +312,18 @@ struct TranscriptReview: View {
                 }
                 Text("Each pause is shortened to a breath, not removed entirely. Everything after it moves up on every track.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if kind == .clipped {
+                Text("These cuts took the end or the start off a word. Fixing them gives the sound back, with its picture, on every track. Unchecked ones may only bring back an “um” that ran into the word. Play any to hear it as it is now.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Filler words are checked. Sounds without words are often an “um” the transcriber left out: check the ones to cut. Play any to hear it first.")
+                Text("Filler words are checked, except those that run into the word beside them: cutting one could clip that word. Sounds without words are often an “um” the transcriber left out. Play any to hear it first.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if list.isEmpty {
-                Text(kind == .pauses ? "No pauses that long." : "No filler words found.").foregroundStyle(.secondary)
+            if !ready {
+                ProgressView("Listening for where words start and end…").controlSize(.small)
+                    .frame(maxWidth: .infinity, minHeight: 120)
+            } else if list.isEmpty {
+                Text(kind == .pauses ? "No pauses that long." : kind == .fillers ? "No filler words found." : "No clipped words found.").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
                 List(list) { c in
@@ -322,10 +350,11 @@ struct TranscriptReview: View {
                 Text("\(picked.count) of \(list.count) selected").foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Remove \(picked.count)") {
+                Button("\(kind == .clipped ? "Fix" : "Remove") \(picked.count)") {
+                    if kind == .clipped { model.fixCuts(picked.compactMap(\.clipped)); dismiss(); return }
                     let what = kind == .pauses ? "\(picked.count) pause\(picked.count == 1 ? "" : "s")"
                                                : "\(picked.count) filler\(picked.count == 1 ? "" : "s")"
-                    model.rippleCut(picked.map(\.range), what: what)
+                    model.rippleCut(picked.map(\.range), what: what, auto: true)
                     if kind == .pauses { pause = min(pause, longer) }
                     dismiss()
                 }
@@ -336,17 +365,92 @@ struct TranscriptReview: View {
         .padding(20)
         .frame(width: 440, height: 440)
         .onAppear { longer = pause }
+        .task(id: longer) {
+            await model.transcripts.measured()
+            list = findCandidates()
+            ready = true
+        }
+        .onDisappear { model.listening?.cancel() }
     }
 
     private func isOn(_ c: Candidate) -> Bool { unchecked.contains(c.id) ? !c.preset : c.preset }
 
-    /// Plays a second around it.
-    private func preview(_ c: Candidate) {
-        let from = max(0, c.range.0 - Int(frameRate) / 2)
-        model.seek(from)
-        model.player.play()
-        let stop = Double(c.range.1 - from) / Double(frameRate) + 0.5
-        DispatchQueue.main.asyncAfter(deadline: .now() + stop) { model.player.pause() }
+    /// Plays it with a second either side.
+    private func preview(_ c: Candidate) { model.listen(around: c.range.0, c.range.1) }
+}
+
+// MARK: - One cut
+
+/// Under the words while a cut is picked: hear it, move its edges a frame at a time, or bring back what it took.
+struct CutBar: View {
+    @ObservedObject var model: EditorModel
+    let cut: MadeCut
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Cut").font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text(String(format: "%.2f s", Double(cut.removed) / Double(frameRate))).monospacedDigit().foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button { model.listen(around: cut.at) } label: { Label("Listen", systemImage: "play.fill") }
+                    .help("Plays a second either side of the cut, Return")
+                Button("Restore") { model.restoreCut(cut) }
+                    .disabled(model.locked.contains(.video))
+                    .help("Brings back everything this cut took out, ⌫")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { edge("Start", "[", "]") { model.nudgeCut(cut, start: $0) }; edge("End", "⇧[", "⇧]") { model.nudgeCut(cut, end: $0) } }
+                VStack(alignment: .leading, spacing: 6) { edge("Start", "[", "]") { model.nudgeCut(cut, start: $0) }; edge("End", "⇧[", "⇧]") { model.nudgeCut(cut, end: $0) } }
+            }
+        }
+        .font(.system(size: 12))
+        .controlSize(.small)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.raised)
+        .overlay(alignment: .top) { Rectangle().fill(Brand.hairline).frame(height: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Selected cut")
+    }
+
+    private func edge(_ name: String, _ earlier: String, _ later: String, move: @escaping (Int) -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(name).foregroundStyle(.secondary).accessibilityHidden(true)
+            Button("Earlier") { move(-1) }
+                .accessibilityLabel("\(name) of cut earlier").help("One frame earlier, \(earlier)")
+            Button("Later") { move(1) }
+                .accessibilityLabel("\(name) of cut later").help("One frame later, \(later)")
+        }
+        .fixedSize()
+        .disabled(model.locked.contains(.video))
+    }
+}
+
+extension EditorModel {
+    /// Brings back everything a cut took out.
+    func restoreCut(_ cut: MadeCut) {
+        guard !locked.contains(.video) else { noteInactive(.video); status = "Unlock the Video track to restore."; return }
+        player.pause()
+        let words = transcripts.transcripts
+        change { edit in
+            edit.adjustCut(after: cut.id, tail: cut.removed, head: 0)
+            edit.refreshCaptionText(TranscriptLayout.tokens(edit: edit, transcripts: words, pause: .infinity, cut: false))
+        }
+        pickedCut = nil
+        validateAfterRipple()
+        seek(cut.at)
+        let message = String(format: "Restored %.1f s", Double(cut.removed) / Double(frameRate))
+        status = message
+        AccessibilityNotification.Announcement(message).post()
+    }
+
+    /// The cut a crossed-out word was taken out by. Nil at the very start or end of a recording.
+    func madeCut(of token: WordToken) -> MadeCut? {
+        let mid = (token.sourceStart + token.sourceEnd) / 2 * Double(frameRate)
+        return edit.madeCuts.first { cut in
+            mid >= Double(cut.first) && mid < Double(cut.end)
+                && edit.clips.first { $0.id == cut.id }?.file.standardizedFileURL == token.file
+        }
     }
 }
 
@@ -356,6 +460,8 @@ struct TranscriptText: NSViewRepresentable {
     @ObservedObject var model: EditorModel
     let tokens: [WordToken]
     let labels: [String]
+    /// Shown as marks between the words.
+    let cuts: [MadeCut]
     @Environment(\.colorSchemeContrast) private var contrast
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -377,7 +483,7 @@ struct TranscriptText: NSViewRepresentable {
         text.minSize = NSSize(width: 0, height: 0)
         text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         text.setAccessibilityLabel("Transcript")
-        text.setAccessibilityHelp("Words in the order they play. Arrow keys move by word, Shift extends, Delete cuts, Return plays.")
+        text.setAccessibilityHelp("Words in the order they play. Arrow keys move by word, Shift extends, Delete cuts, or restores crossed-out words. Return plays. Option with an arrow goes to the next cut; there, brackets move its start, and with Shift its end.")
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -400,15 +506,22 @@ struct TranscriptText: NSViewRepresentable {
         text.onEmphasize = { tokens, on in model.setEmphasis(tokens.map(\.key), on) }
         text.isEmphasized = { token in model.edit.captionStyle.emphasis && model.isEmphasized(token.key) }
         text.onShuttle = { model.shuttle($0) }
+        text.onPickCut = { id in if model.pickedCut != id { model.pickedCut = id } }
+        text.onListen = { cut in model.listen(around: cut.at) }
+        text.onNudge = { cut, start, end in model.nudgeCut(cut, start: start, end: end) }
+        text.onRestoreCut = { cut in model.restoreCut(cut) }
+        text.cutOf = { token in model.madeCut(of: token) }
         text.highContrast = contrast == .increased
-        text.show(tokens, labels: labels)
+        text.show(tokens, labels: labels, cuts: cuts)
         let time = Double(model.frame) / Double(frameRate)
         text.highlight(at: time, follow: model.rate != 0)
     }
 }
 
 /// Selection always covers whole words. Keys: ←/→ by word (⇧ extends), ⌫ cuts (or restores crossed-out
-/// words), Return plays from the word, ⌥Return or a double-click respells it, Space plays and pauses.
+/// words), Return plays from the word, ⌥Return respells it, Space plays and pauses. A click on ↩ brings back the
+/// crossed-out words before it. ⌥←/→ go from cut to cut; at one, Return plays around it, [ and ] move its start by a
+/// frame, ⇧[ and ⇧] its end, and ⌫ restores it.
 final class TranscriptTextView: NSTextView {
     private(set) var tokens: [WordToken] = []
     private var labels: [String] = []
@@ -417,6 +530,11 @@ final class TranscriptTextView: NSTextView {
     private var focus = 0
     private var programmatic = false
     private var current: Int?
+    /// Marks between the words: ↩ after a run of crossed-out words, and a line where only a pause was cut.
+    private struct Mark { let range: NSRange; let run: ClosedRange<Int>?; let cut: MadeCut? }
+    private var marks: [Mark] = []
+    private var cuts: [MadeCut] = []
+    private var picked: MadeCut?
     var highContrast = false { didSet { if highContrast != oldValue { rebuild() } } }
 
     var onCut: ([WordToken]) -> Void = { _ in }
@@ -429,18 +547,30 @@ final class TranscriptTextView: NSTextView {
     var onEmphasize: ([WordToken], Bool) -> Void = { _, _ in }
     var isEmphasized: (WordToken) -> Bool = { _ in false }
     var onShuttle: (Int) -> Void = { _ in }
+    var onPickCut: (UUID?) -> Void = { _ in }
+    var onListen: (MadeCut) -> Void = { _ in }
+    var onNudge: (MadeCut, Int, Int) -> Void = { _, _, _ in }
+    var onRestoreCut: (MadeCut) -> Void = { _ in }
+    var cutOf: (WordToken) -> MadeCut? = { _ in nil }
 
     override var acceptsFirstResponder: Bool { true }
 
     // MARK: Contents
 
-    func show(_ new: [WordToken], labels newLabels: [String]) {
-        guard new != tokens || newLabels != labels else { return }
+    func show(_ new: [WordToken], labels newLabels: [String], cuts newCuts: [MadeCut] = []) {
+        guard new != tokens || newLabels != labels || newCuts != cuts else { return }
+        let held = picked
+        cuts = newCuts
         let kept = selectedTokenIndices.map { tokens[$0].id }
         let firstKept = selectedTokenIndices.first
         tokens = new
         labels = newLabels
         rebuild()
+        // A cut stays picked while its edges are moved.
+        if let held, let now = cuts.first(where: { $0.id == held.id }), let mark = marks.first(where: { $0.cut?.id == now.id }) {
+            pick(mark, seek: false)
+            return
+        }
         // Keep the selection on the same words, or where the cut ones were.
         let again = tokens.indices.filter { kept.contains(tokens[$0].id) }
         if let a = again.first, let b = again.last { select(a, b, seek: false) }
@@ -457,9 +587,28 @@ final class TranscriptTextView: NSTextView {
         let cutInk: NSColor = highContrast ? .secondaryLabelColor : .tertiaryLabelColor
         let out = NSMutableAttributedString()
         ranges = []
+        marks = []
+        // Which cuts have no crossed-out words to show them, in order.
+        let owners = tokens.map { $0.kind == .cut ? cutOf($0) : nil }
+        let worded = Set(owners.compactMap { $0?.id })
+        var bare = cuts.filter { !worded.contains($0.id) }[...]
+        let accent = NSColor(Brand.accentText)
+        func mark(_ text: String, color: NSColor, run: ClosedRange<Int>?, cut: MadeCut?) {
+            if !out.string.isEmpty, !out.string.hasSuffix("\n") { out.append(NSAttributedString(string: " ", attributes: [.font: body, .paragraphStyle: style])) }
+            let start = out.length
+            out.append(NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: style, .cursor: NSCursor.pointingHand,
+                .toolTip: run == nil ? "A pause was cut here. Click to hear or adjust it." : "Bring these words back",
+            ]))
+            marks.append(Mark(range: NSRange(location: start, length: out.length - start), run: run, cut: cut))
+        }
         var paragraph: Int?
         var source: (file: URL?, main: Bool)?
-        for token in tokens {
+        for (index, token) in tokens.enumerated() {
+            while token.kind != .cut, let next = bare.first, Double(next.at) / Double(frameRate) <= token.start + 0.001 {
+                mark("│", color: highContrast ? .labelColor : .secondaryLabelColor, run: nil, cut: next)
+                bare = bare.dropFirst()
+            }
             // A new paragraph where another source starts: clips cut from one recording read on as one.
             let starts = paragraph == nil || token.paragraph != paragraph && token.file != nil
                 && (token.file != source?.file || !token.main || source?.main == false)
@@ -497,11 +646,53 @@ final class TranscriptTextView: NSTextView {
             let start = out.length
             out.append(NSAttributedString(string: text, attributes: attributes))
             ranges.append(NSRange(location: start, length: out.length - start))
+            // One ↩ for each cut's words, main clips only: those are the ones that can come back.
+            if token.kind == .cut, token.main, index + 1 == tokens.count || tokens[index + 1].kind != .cut || owners[index + 1]?.id != owners[index]?.id {
+                var first = index
+                while first > 0, tokens[first - 1].kind == .cut, owners[first - 1]?.id == owners[index]?.id { first -= 1 }
+                mark("↩\u{FE0E}", color: accent, run: first...index, cut: owners[index])
+            }
         }
         programmatic = true
         textStorage?.setAttributedString(out)
         programmatic = false
         current = nil
+        picked = nil
+    }
+
+    // MARK: Cuts
+
+    private func pick(_ mark: Mark, seek: Bool) {
+        guard let cut = mark.cut else { return }
+        programmatic = true
+        // With its words when it has some, so ⌫ and copying work on them.
+        setSelectedRange(mark.run.map { NSUnionRange(ranges[$0.lowerBound], ranges[$0.upperBound]) } ?? mark.range)
+        programmatic = false
+        if let run = mark.run { anchor = run.lowerBound; focus = run.upperBound }
+        scrollRangeToVisible(mark.range)
+        notePicked(cut)
+        if seek, let i = tokens.firstIndex(where: { $0.kind != .cut && Double(cut.at) / Double(frameRate) <= $0.start + 0.001 }) { onSeek(tokens[i]) }
+        NSAccessibility.post(element: self, notification: .selectedTextChanged)
+    }
+
+    private func notePicked(_ cut: MadeCut?) {
+        picked = cut
+        // Not while SwiftUI is updating this view.
+        DispatchQueue.main.async { [weak self] in self?.onPickCut(self?.picked?.id) }
+    }
+
+    /// Goes to the cut before or after the selection.
+    private func goToCut(_ by: Int) {
+        let places = marks.filter { $0.cut != nil }
+        let r = selectedRange()
+        let at = picked.flatMap { p in places.first { $0.cut?.id == p.id } }?.range.location
+        // With nothing selected, from the top or the bottom.
+        let from = at ?? (r.length > 0 ? r.location : by > 0 ? -1 : .max)
+        let next = by > 0 ? places.first { $0.range.location > from } : places.last { $0.range.location < from }
+        guard let next, let cut = next.cut else { NSSound.beep(); return }
+        pick(next, seek: true)
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: String(format: "Cut, %.1f seconds", Double(cut.removed) / Double(frameRate)), .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     // MARK: Selection
@@ -529,6 +720,7 @@ final class TranscriptTextView: NSTextView {
         setSelectedRange(NSUnionRange(ranges[lo], ranges[hi]))
         programmatic = false
         scrollRangeToVisible(ranges[min(max(0, b), tokens.count - 1)])
+        noteCut()
         if seek { onSeek(tokens[min(max(0, b), tokens.count - 1)]) }
         NSAccessibility.post(element: self, notification: .selectedTextChanged)
     }
@@ -545,23 +737,36 @@ final class TranscriptTextView: NSTextView {
 
     override func setSelectedRanges(_ list: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(list, affinity: affinity, stillSelecting: stillSelecting)
-        guard !programmatic, !stillSelecting, let picked = selectedTokenIndices.first else { return }
-        anchor = picked
-        focus = selectedTokenIndices.last ?? picked
-        onSeek(tokens[picked])
+        guard !programmatic, !stillSelecting, let first = selectedTokenIndices.first else { return }
+        anchor = first
+        focus = selectedTokenIndices.last ?? first
+        noteCut()
+        onSeek(tokens[first])
+    }
+
+    /// The picked cut follows the selection: crossed-out words of one cut pick it.
+    private func noteCut() {
+        let run = selectedRun
+        let cut = !run.isEmpty && run.allSatisfy { $0.kind == .cut } ? cutOf(run[0]) : nil
+        if cut != picked { notePicked(cut) }
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 {
-            let point = convert(event.locationInWindow, from: nil)
-            let index = characterIndexForInsertion(at: point)
-            if let i = tokenIndex(near: index), tokens[i].kind != .pause {
-                select(i, i, seek: true)
-                respell(i)
-                return
-            }
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift), let mark = mark(at: convert(event.locationInWindow, from: nil)) {
+            window?.makeFirstResponder(self)
+            if let run = mark.run { onRestore(Array(tokens[run])) } else { pick(mark, seek: true) }
+            return
         }
         super.mouseDown(with: event)
+    }
+
+    private func mark(at point: NSPoint) -> Mark? {
+        guard let layout = layoutManager, let container = textContainer else { return nil }
+        return marks.first { mark in
+            let glyphs = layout.glyphRange(forCharacterRange: mark.range, actualCharacterRange: nil)
+            return layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+                .insetBy(dx: -4, dy: 0).contains(point)
+        }
     }
 
     // MARK: Keys
@@ -571,15 +776,22 @@ final class TranscriptTextView: NSTextView {
         let shift = mods == .shift
         let plain = mods.isEmpty
         switch event.keyCode {
+        case 123 where mods == .option: goToCut(-1)                     // ⌥←
+        case 124 where mods == .option: goToCut(1)                      // ⌥→
+        case 33 where picked != nil && (plain || shift):                // [
+            if let cut = picked { onNudge(cut, shift ? 0 : -1, shift ? -1 : 0) }
+        case 30 where picked != nil && (plain || shift):                // ]
+            if let cut = picked { onNudge(cut, shift ? 0 : 1, shift ? 1 : 0) }
         case 123 where plain || shift: move(-1, extend: shift)          // ←
         case 124 where plain || shift: move(1, extend: shift)           // →
         case 51 where plain, 117 where plain: deleteOrRestore()         // ⌫ ⌦
         case 36 where plain, 76 where plain:                            // Return
-            if let i = selectedTokenIndices.first ?? (tokens.isEmpty ? nil : 0) { onPlay(tokens[i]) }
+            if let cut = picked { onListen(cut) }
+            else if let i = selectedTokenIndices.first ?? (tokens.isEmpty ? nil : 0) { onPlay(tokens[i]) }
         case 36 where mods == .option:                                  // ⌥Return
             if let i = selectedTokenIndices.first { respell(i) }
         case 49 where plain: onTogglePlay()                             // Space
-        case 53: programmatic = true; setSelectedRange(NSRange(location: 0, length: 0)); programmatic = false  // Esc
+        case 53: programmatic = true; setSelectedRange(NSRange(location: 0, length: 0)); programmatic = false; notePicked(nil)  // Esc
         default:
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "j" where plain: onShuttle(-1)
@@ -611,12 +823,17 @@ final class TranscriptTextView: NSTextView {
     /// ⌫ cuts the selection; on crossed-out words alone, it brings them back.
     func deleteOrRestore() {
         let run = selectedRun
+        // A cut pause has no words to select.
+        if run.isEmpty, let cut = picked { onRestoreCut(cut); return }
         guard !run.isEmpty else { NSSound.beep(); return }
         if run.allSatisfy({ $0.kind == .cut }) { onRestore(run) } else { onCut(run) }
     }
 
     @objc func cutWords(_ sender: Any?) { onCut(selectedRun) }
     @objc func restoreWords(_ sender: Any?) { onRestore(selectedRun) }
+    @objc func listenToCut(_ sender: Any?) { if let cut = picked { onListen(cut) } }
+    @objc func nextCut(_ sender: Any?) { goToCut(1) }
+    @objc func previousCut(_ sender: Any?) { goToCut(-1) }
     @objc func playFromSelection(_ sender: Any?) { if let t = selectedRun.first { onPlay(t) } }
     @objc func respellSelection(_ sender: Any?) { if let i = selectedTokenIndices.first { respell(i) } }
     @objc func toggleEmphasis(_ sender: Any?) {
@@ -641,6 +858,7 @@ final class TranscriptTextView: NSTextView {
         let restore = menu.addItem(withTitle: "Restore", action: #selector(restoreWords(_:)), keyEquivalent: "")
         restore.isEnabled = run.contains { $0.kind == .cut && $0.main }
         menu.addItem(withTitle: "Play from Here", action: #selector(playFromSelection(_:)), keyEquivalent: "\r").keyEquivalentModifierMask = []
+        if picked != nil { menu.addItem(withTitle: "Listen to Cut", action: #selector(listenToCut(_:)), keyEquivalent: "") }
         let spell = menu.addItem(withTitle: "Edit Spelling…", action: #selector(respellSelection(_:)), keyEquivalent: "")
         spell.isEnabled = run.count == 1 && run[0].kind != .pause
         let words = run.filter { $0.kind == .word }
@@ -648,6 +866,9 @@ final class TranscriptTextView: NSTextView {
         let emphasis = menu.addItem(withTitle: emphasized ? "Don't Emphasize in Captions" : "Emphasize in Captions",
                                     action: #selector(toggleEmphasis(_:)), keyEquivalent: "")
         emphasis.isEnabled = !words.isEmpty
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Next Cut", action: #selector(nextCut(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Previous Cut", action: #selector(previousCut(_:)), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "c")
         for item in menu.items { item.target = self }
@@ -663,6 +884,16 @@ final class TranscriptTextView: NSTextView {
             NSAccessibilityCustomAction(name: "Play from selection") { [weak self] in
                 guard let t = self?.selectedRun.first else { return false }
                 self?.onPlay(t); return true
+            },
+            NSAccessibilityCustomAction(name: "Next cut") { [weak self] in self?.goToCut(1); return true },
+            NSAccessibilityCustomAction(name: "Previous cut") { [weak self] in self?.goToCut(-1); return true },
+            NSAccessibilityCustomAction(name: "Listen to cut") { [weak self] in
+                guard let self, let cut = self.picked else { return false }
+                self.onListen(cut); return true
+            },
+            NSAccessibilityCustomAction(name: "Restore cut") { [weak self] in
+                guard let self, let cut = self.picked else { return false }
+                self.onRestoreCut(cut); return true
             },
             NSAccessibilityCustomAction(name: "Emphasize in captions") { [weak self] in
                 guard let self else { return false }

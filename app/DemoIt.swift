@@ -68,6 +68,8 @@ struct Clip: Codable, Identifiable {
     var placement: ClipPlacement?
     var count: Int { end - first }
     var drawnEffects: [VideoEffect] { effectsBypassed ? [] : effects.active }
+    /// The recording carries on unbroken from the clip before, as after a split.
+    func playsOn(from clip: Clip) -> Bool { file == clip.file && first == clip.end }
 }
 
 extension Clip {
@@ -717,6 +719,10 @@ struct Edit: Codable {
     var wordText: [String: String] = [:]
     /// Caption keywords set by hand: true emphasizes a word, false keeps it from being picked. Keyed like `wordText`.
     var captionEmphasis: [String: Bool] = [:]
+    /// Whether the pieces of a recording change together, by `pieceKey`. Without an entry it goes by how they were made.
+    var together: [String: Bool] = [:]
+    /// Pauses or fillers were removed here. Nil in projects from before this was kept.
+    var autoCut: Bool?
     /// The tutorial page's own words, and its step order when it differs from the video's.
     var page = TutorialPage()
     /// The main row's length.
@@ -747,6 +753,8 @@ struct Edit: Codable {
         captionStyle = try c.decodeIfPresent(CaptionStyle.self, forKey: .captionStyle) ?? CaptionStyle()
         wordText = try c.decodeIfPresent([String: String].self, forKey: .wordText) ?? [:]
         captionEmphasis = try c.decodeIfPresent([String: Bool].self, forKey: .captionEmphasis) ?? [:]
+        together = try c.decodeIfPresent([String: Bool].self, forKey: .together) ?? [:]
+        autoCut = try c.decodeIfPresent(Bool.self, forKey: .autoCut)
         page = try c.decodeIfPresent(TutorialPage.self, forKey: .page) ?? TutorialPage()
     }
 
@@ -947,8 +955,10 @@ struct Render {
         let master: Float = muted ? 0 : Float(pow(10, edit.audioVolume / 20))
         var mainAudio: [AVMutableCompositionTrack] = []
         var mixParameters: [CMPersistentTrackID: AVMutableAudioMixInputParameters] = [:]
+        // Where each track's sound is cut, for the short fades there.
+        var joins: [CMPersistentTrackID: (outs: [Double], ins: [Double])] = [:]
         func place(_ file: AVURLAsset, sourceStart: CMTime, frames: Int, at editStart: Int, audio: ClipAudio,
-                   into pool: inout [AVMutableCompositionTrack]) async throws {
+                   cut: (before: Bool, after: Bool), into pool: inout [AVMutableCompositionTrack]) async throws {
             let tracks = (try? await file.loadTracks(withMediaType: .audio)) ?? []
             for (k, sourceAudio) in tracks.enumerated() {
                 while pool.count <= k {
@@ -978,10 +988,12 @@ struct Render {
                 }
                 let parameters = mixParameters[target.trackID] ?? AVMutableAudioMixInputParameters(track: target)
                 addVolume(parameters, audio: audio, master: master, start: editStart, frames: frames)
+                if cut.before { joins[target.trackID, default: ([], [])].ins.append(time(editStart).seconds) }
+                if cut.after { joins[target.trackID, default: ([], [])].outs.append(time(editStart + frames).seconds) }
                 mixParameters[target.trackID] = parameters
             }
         }
-        for clip in edit.clips {
+        for (index, clip) in edit.clips.enumerated() {
             let source = AVURLAsset(url: clip.file)
             guard let sourceTrack = try await source.loadTracks(withMediaType: .video).first else {
                 throw EditorError.invalidVideo(clip.file)
@@ -990,7 +1002,9 @@ struct Render {
             let sourceRange = try await sourceTrack.load(.timeRange)
             try Self.insertHolding(track, from: sourceTrack, range: sourceRange, first: clip.first, frames: clip.count, at: start)
             try await place(source, sourceStart: sourceRange.start + time(clip.first), frames: clip.count, at: start,
-                            audio: clip.audio, into: &mainAudio)
+                            audio: clip.audio, cut: (index == 0 || !clip.playsOn(from: edit.clips[index - 1]),
+                                                     index + 1 == edit.clips.count || !edit.clips[index + 1].playsOn(from: clip)),
+                            into: &mainAudio)
             let end = start + clip.count
             let placement = clip.drawnPlacement(on: edit.background)
             let zoomEdges = edit.zooms.flatMap { [$0.first, $0.end] }
@@ -1026,7 +1040,9 @@ struct Render {
             // An overlay's sound gets its own tracks, so it plays over the main clips' sound.
             var own: [AVMutableCompositionTrack] = []
             try await place(source, sourceStart: sourceRange.start + time(layer.first), frames: frames, at: layer.start,
-                            audio: layer.audio, into: &own)
+                            audio: layer.audio, cut: (!edit.layers.contains { $0.stop == layer.start && $0.end == layer.first && $0.file == layer.file },
+                                                      !edit.layers.contains { $0.start == layer.stop && $0.first == layer.end && $0.file == layer.file }),
+                            into: &own)
             // The mask, border and shadow are drawn once here, for the preview and the export alike.
             let box = Self.pixelBox(layer.box, canvas: canvas)
             let bounds = CGRect(origin: .zero, size: size).applying(orientation)
@@ -1090,7 +1106,9 @@ struct Render {
         for sound in edit.sounds {
             var own: [AVMutableCompositionTrack] = []
             try await place(AVURLAsset(url: sound.file), sourceStart: time(sound.first), frames: sound.count, at: sound.start,
-                            audio: sound.audio, into: &own)
+                            audio: sound.audio, cut: (!edit.sounds.contains { $0.stop == sound.start && $0.end == sound.first && $0.file == sound.file },
+                                                      !edit.sounds.contains { $0.start == sound.stop && $0.first == sound.end && $0.file == sound.file }),
+                            into: &own)
         }
         self.segments = segments
         self.layers = layerSegments
@@ -1099,6 +1117,7 @@ struct Render {
             audioMix = nil
         } else {
             let mix = AVMutableAudioMix()
+            for (track, at) in joins { mixParameters[track]?.audioTapProcessor = CutFades(outs: at.outs, ins: at.ins).tap() }
             mix.inputParameters = Array(mixParameters.values)
             audioMix = mix
         }

@@ -572,6 +572,7 @@ struct PreviewNotes: View {
                     }
                 }
             }
+            if model.croppingLayer == nil, model.rate == 0, TogetherBar.shows(model) { bar { TogetherBar(model: model) } }
             // Not while playing, when overlays come and go.
             if model.rate == 0, let i = model.selectedLayer, !model.isOnScreen(model.edit.layers[i]) { away(model.edit.layers[i].id) }
         }
@@ -2089,6 +2090,7 @@ struct LayerInspector: View {
         let box = layer.box
         LabeledContent("Source") { Text(layer.file.lastPathComponent).lineLimit(1).truncationMode(.middle) }
         if let size = model.sourceSize(layer.file) { LabeledContent("Shape") { ShapeTag(size) } }
+        TogetherSection(model: model)
         InspectorSection("Frame") {
             Picker("Frame", selection: Binding(get: { layer.isFullFrame }, set: { full in model.setLayerFrame(index, inset: !full) })) {
                 Text("Full Frame").tag(true)
@@ -2320,6 +2322,7 @@ struct ClipInspector: View {
             Text("\(clock(frames: clip.first)) – \(clock(frames: clip.end)) of \(clock(frames: model.sourceLength(clip)))")
                 .font(.system(size: 11).monospacedDigit())
         }
+        TogetherSection(model: model)
         if let size = model.sourceSize(clip.file) { PositionSection(model: model, clip: clip, source: size) }
         InspectorSection("Length") {
             HStack {
@@ -2685,6 +2688,7 @@ struct StoryboardCard: View {
             Button("Move Earlier") { model.moveClip(clip.id, to: index - 1) }.disabled(index == 0)
             Button("Move Later") { model.moveClip(clip.id, to: index + 1) }.disabled(index == model.edit.clips.count - 1)
             PositionMenu(model: model, id: clip.id)
+            TogetherMenu(model: model, item: .clip(clip.id))
             Button("Delete", role: .destructive) { model.selection = .clip(clip.id); model.deleteSelection() }
         }
         .help(cropHelp)
@@ -2963,6 +2967,7 @@ struct DemoItCommands: Commands {
                 Button("Use Position for All Clips") { if let i = model.selectedClip { model.usePlacementForAll(model.edit.clips[i].id) } }
             }
             .disabled(model.selectedClip == nil)
+            TogetherMenu(model: model)
             Button("Move to Overlay Row") {
                 if let i = model.selectedClip { model.moveClipToOverlay(model.edit.clips[i].id) }
             }

@@ -1328,6 +1328,7 @@ struct ItemMenu: View {
                 let full = model.edit.layers[i].isFullFrame
                 Button(full ? "Make Inset" : "Make Full Frame") { model.selection = selection; model.setLayerFrame(i, inset: full) }
             }
+            TogetherMenu(model: model, item: selection)
             Button("Move to Main Row") { model.moveLayerToMain(id) }
             if let layer = model.edit.layers.first(where: { $0.id == id }) {
                 Button(layer.audio.muted ? "Unmute Audio" : "Mute Audio") { model.setLayerAudio(id) { $0.muted.toggle() } }
@@ -1408,6 +1409,7 @@ struct ClipMenu: View {
             .disabled(clip.audio.detached)
         Button("Unlink Audio") { model.detachAudio(.clip(clip.id)) }.disabled(clip.audio.detached)
         PositionMenu(model: model, id: clip.id)
+        TogetherMenu(model: model, item: .clip(clip.id))
         Divider()
         Button("Copy Effects") { model.copyEffects(.clip(clip.id)) }.disabled(clip.effects.isEmpty)
         Button("Paste Effects") { model.pasteEffects(.clip(clip.id)) }.disabled(model.copiedEffects == nil)
