@@ -39,7 +39,8 @@ struct EditorView: View {
         .onKeyPress(phases: .down) { press in handle(press) }
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.layout)
         .disabled(model.busy)
-        .sheet(isPresented: $model.exportingPage) { PageExportSheet(model: model).allowsQuitting() }
+        .sheet(isPresented: $model.exportingPage, onDismiss: model.startPageExport) { PageExportSheet(model: model).allowsQuitting() }
+        .background { ExportSheetHost(run: model.exporting) }
         .sheet(isPresented: $model.copyingProject) { ProjectCopySheet(model: model).allowsQuitting() }
     }
 
@@ -288,14 +289,8 @@ struct EditorToolbar: ToolbarContent {
                 .accessibilityHint("Records a new screen clip. Open the menu to record narration instead.")
                 .help("Record a new clip and add it to this project, ⇧⌘N. The arrow records narration over the edit, ⌥⇧⌘N.")
         }
-        if let url = model.exported {
-            ToolbarItem {
-                Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
-                    Label("Exported", systemImage: "checkmark.circle.fill").font(.system(size: 11))
-                }
-                .labelStyle(.titleAndIcon)
-                .help("Exported \(url.lastPathComponent). Click to show it in Finder.")
-            }
+        if model.showsExport {
+            ToolbarItem { ExportButton(run: model.exporting) }
         }
         ToolbarItem {
             Button("Export…", action: model.exportCurrent)

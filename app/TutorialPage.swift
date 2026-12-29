@@ -533,19 +533,21 @@ extension EditorModel {
         return url
     }
 
-    func exportPage(to parent: URL) {
-        run {
-            let folder = try await self.writePage(to: parent)
-            self.exported = folder
-            AccessibilityNotification.Announcement("Exported the tutorial page").post()
-            NSWorkspace.shared.activateFileViewerSelecting([folder.appendingPathComponent("index.html")])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { if self.exported == folder { self.exported = nil } }
+    /// Starts once the page's own sheet has closed, since a window shows one sheet at a time.
+    func startPageExport() {
+        guard let parent = pageParent else { return }
+        pageParent = nil
+        let length = Double(edit.count) / Double(frameRate)
+        exporting.start(name: "“\(pageTitle)” tutorial page", facts: FeedbackReport.facts(self)) { work in
+            let started = Date()
+            let folder = try await self.writePage(to: parent, work: work)
+            return .init(url: folder, page: true, size: ExportRun.size(of: folder), length: length, took: Date().timeIntervalSince(started))
         }
     }
 
     /// Makes the page folder. It's built beside its final place and moved there when complete, so a failed
     /// export leaves nothing half made.
-    func writePage(to parent: URL) async throws -> URL {
+    func writePage(to parent: URL, work progress: ExportWork = ExportWork()) async throws -> URL {
         let manager = FileManager.default
         let page = tutorialContent()
         let edit = edit, marks = hidden.contains(.input) ? [] : inputMarks
@@ -558,18 +560,22 @@ extension EditorModel {
         defer { try? manager.removeItem(at: work) }
 
         let frames = try await EditFrames(edit: edit, marks: marks, texts: texts)
-        for (i, step) in page.steps.enumerated() {
-            guard let chapter = edit.chapters.first(where: { $0.id == step.id }),
-                  let data = EditFrames.jpeg(try await frames.image(at: edit.stillFrame(chapter))) else {
-                throw EditorError.exportFailed("Couldn't draw the screenshot for step \(step.number).")
-            }
-            try data.write(to: images.appendingPathComponent("step-\(step.number).jpg"))
-            if i == 0 { try data.write(to: work.appendingPathComponent("poster.jpg")) }
-        }
         // Captions come as a file the reader controls, so they aren't drawn into this video as well.
         let overlays = Render.overlays(for: texts, canvas: edit.canvas) + (page.captionsAreSteps ? [] : Render.stepCaptions(edit))
         let render = try await Render(edit: edit, muted: muted, silences: silences)
-        try await render.export(to: work.appendingPathComponent("video.mp4"), overlays: overlays, inputs: marks)
+        let pictures = page.steps.map { _ in progress.plan(.pictures, cost: 0.4) }
+        let plan = render.plan(progress, overlays: overlays, inputs: marks)
+        for (i, step) in page.steps.enumerated() {
+            try await progress.doing(pictures[i]) {
+                guard let chapter = edit.chapters.first(where: { $0.id == step.id }),
+                      let data = EditFrames.jpeg(try await frames.image(at: edit.stillFrame(chapter))) else {
+                    throw EditorError.exportFailed("Couldn't draw the screenshot for step \(step.number).")
+                }
+                try data.write(to: images.appendingPathComponent("step-\(step.number).jpg"))
+                if i == 0 { try data.write(to: work.appendingPathComponent("poster.jpg")) }
+            }
+        }
+        try await render.export(to: work.appendingPathComponent("video.mp4"), overlays: overlays, inputs: marks, work: progress, plan: plan)
 
         func write(_ text: String, _ name: String) throws {
             try text.write(to: work.appendingPathComponent(name), atomically: true, encoding: .utf8)
@@ -579,6 +585,7 @@ extension EditorModel {
         try write(TutorialHTML.css, "style.css")
         let body = TutorialHTML.body(page, image: { "images/step-\($0.number).jpg" }, poster: page.steps.isEmpty ? nil : "poster.jpg", video: "video.mp4")
         try write(TutorialHTML.document(page, body: body, head: "<link rel=\"stylesheet\" href=\"style.css\">"), "index.html")
+        try progress.check()
         let folder = newPageFolder(in: parent)
         try manager.moveItem(at: work, to: folder)
         return folder
@@ -642,8 +649,8 @@ struct PageExportSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Export") {
                     EditorModel.pageFolder = folder
+                    model.pageParent = folder
                     dismiss()
-                    model.exportPage(to: folder)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.edit.chapters.contains(where: \.onPage))

@@ -78,4 +78,33 @@ import AVFoundation
         try JSONEncoder().encode(heard.words).write(to: URL(fileURLWithPath: "\(out)/heard-\(version).json"))
         print("    \(version): \(heard.words.count) words heard")
     }),
+    // Exports DEMOIT_PROJECT to DEMOIT_OUT/DEMOIT_VERSION.mp4 and says how long it took.
+    ("measure export", {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["DEMOIT_PROJECT"], let out = env["DEMOIT_OUT"], let version = env["DEMOIT_VERSION"] else { return }
+        let edit = try JSONDecoder().decode(Edit.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        let url = URL(fileURLWithPath: "\(out)/\(version).mp4")
+        try? FileManager.default.removeItem(at: url)
+        let t = Date()
+        let overlays = Render.overlays(for: edit.texts, canvas: edit.canvas)
+        let render = try await Render(edit: edit)
+        print("    prepared in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+        // When each tenth of the bar was reached, as a share of the whole time: the closer the pairs, the more even it is.
+        let work = ExportWork(), start = Date()
+        var tenths: [Double] = [], steps: [(String, Double)] = []
+        let watch = Task {
+            while !Task.isCancelled {
+                let r = work.reading, t = Date().timeIntervalSince(start)
+                while r.fraction * 10 >= Double(tenths.count + 1) { tenths.append(t) }
+                if steps.last?.0 != r.step.doing { steps.append((r.step.doing, t)) }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        try await render.export(to: url, overlays: overlays, work: work)
+        watch.cancel()
+        let all = Date().timeIntervalSince(start)
+        print("    tenths at " + tenths.map { "\(Int($0 / all * 100))%" }.joined(separator: " "))
+        for s in steps { print("    from \(String(format: "%.1f", s.1)) s \(s.0)") }
+        print("    \(edit.count) frames exported in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+    }),
 ]

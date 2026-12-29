@@ -65,4 +65,30 @@ import SwiftUI
         try await picture("together-apply", CGSize(width: 460, height: 70), PreviewNotes(model: m))
         try await picture("together-inspector-off", CGSize(width: 300, height: 420), InspectorPanel(model: m))
     }),
+    ("pictures: export", {
+        let run = ExportRun(), url = FileManager.default.temporaryDirectory.appendingPathComponent("Getting started.mp4")
+        let size = CGSize(width: 440, height: 300)
+        var finish = false
+        // Made-up work at a steady speed, so the time left has time to show.
+        run.start(name: url.lastPathComponent) { work in
+            let units = (0..<40).map { _ in work.plan(.clips, cost: 1) }
+            work.plan(.combine, cost: 10)
+            for i in 0..<120 where !finish { work.set(units[i / 5], Double(i % 5 + 1) / 5); try await Task.sleep(for: .milliseconds(100)) }
+            while !finish { try await Task.sleep(for: .milliseconds(50)) }
+            return .init(url: url, size: 48_200_000, length: 367, took: 64, note: "Captions saved beside it: Getting started.srt")
+        }
+        await settle(11_000)
+        check(run.left != nil, "says how long is left")
+        try await picture("export-running", size, ExportSheet(run: run))
+        try await picture("export-toolbar", CGSize(width: 140, height: 44), ExportButton(run: run))
+        finish = true
+        await run.wait()
+        try await picture("export-done", size, ExportSheet(run: run))
+        run.start(name: url.lastPathComponent) { work in
+            try work.doing(work.plan(.overlays, cost: 1)) { throw EditorError.exportFailed("av_interleaved_write_frame(): No space left on device") }
+            return .init(url: url, size: 0, length: 0, took: 0)
+        }
+        await run.wait()
+        try await picture("export-failed", size, ExportSheet(run: run))
+    }),
 ]

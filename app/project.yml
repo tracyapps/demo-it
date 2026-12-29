@@ -58,6 +58,7 @@ targets:
       - path: OverlayPicking.swift
       - path: Cuts.swift
       - path: Together.swift
+      - path: ExportProgress.swift
       # Made by app/ffmpeg/build.sh and not in Git. Run that once before the first build.
       - path: ffmpeg/bin/ffmpeg
         optional: true

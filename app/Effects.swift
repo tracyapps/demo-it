@@ -410,7 +410,7 @@ final class EffectEngine: @unchecked Sendable {
 /// same effects live; only the segmentation quality differs.
 enum EffectBake {
     static func render(file: URL, sourceStart: CMTime, frames: Int, upright: CGAffineTransform, size: CGSize,
-                       effects: [VideoEffect], to url: URL) throws {
+                       effects: [VideoEffect], to url: URL, progress: (Double) throws -> Void = { _ in }) throws {
         let asset = AVURLAsset(url: file)
         let wait = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var found: AVAssetTrack?
@@ -465,6 +465,12 @@ enum EffectBake {
             if time < .zero { early = buffer; continue }
             if !wroteStart, time > .zero, let early { put(early, at: .zero) }
             put(buffer, at: time)
+            // Also where it's stopped: the half-made file goes with the export's working folder.
+            do { try progress(time.seconds * Double(frameRate) / Double(max(1, frames))) } catch {
+                reader.cancelReading()
+                writer.cancelWriting()
+                throw error
+            }
         }
         if !wroteStart, let early { put(early, at: .zero) }
         input.markAsFinished()

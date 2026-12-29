@@ -156,6 +156,8 @@ final class EditorModel: ObservableObject {
     @Published var pageAppearance = PageAppearance.system
     /// The sheet that checks and exports the tutorial page.
     @Published var exportingPage = false
+    /// Where to put the page once its sheet has closed. Nil when it was cancelled.
+    var pageParent: URL?
     /// The sheet that makes a new project from this one.
     @Published var copyingProject = false
     /// The step whose text is being drafted on this Mac.
@@ -502,8 +504,9 @@ final class EditorModel: ObservableObject {
         statusWillBeError = true
         status = message
     }
-    /// The last export, shown briefly beside Export.
-    @Published var exported: URL?
+    /// The export that's running or just ended, and whether there is one to show in the toolbar.
+    let exporting = ExportRun()
+    @Published private(set) var showsExport = false
     @Published var busy = false
 
     // MARK: Autosave
@@ -623,6 +626,7 @@ final class EditorModel: ObservableObject {
 
     init() {
         stage.model = self
+        exporting.$phase.map { $0 != .idle }.removeDuplicates().assign(to: &$showsExport)
         for layout in Layout.allCases {
             if let data = UserDefaults.standard.data(forKey: "editor.layout.\(layout.rawValue)"),
                var saved = try? JSONDecoder().decode(PanelPrefs.self, from: data) {
@@ -2111,6 +2115,7 @@ final class EditorModel: ObservableObject {
     }
 
     func export() {
+        guard !exporting.isRunning else { exporting.sheet = true; return }
         guard !edit.clips.isEmpty else { status = EditorError.empty.localizedDescription; return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
@@ -2119,7 +2124,8 @@ final class EditorModel: ObservableObject {
         panel.accessoryView = options.view
         guard panel.runAllowingQuit() == .OK, let url = panel.url else { return }
         options.remember()
-        guard !edit.clips.contains(where: { $0.file.standardizedFileURL == url.standardizedFileURL }) else {
+        let sources = edit.clips.map(\.file) + edit.layers.map(\.file) + edit.sounds.map(\.file)
+        guard !sources.contains(where: { $0.standardizedFileURL == url.standardizedFileURL }) else {
             status = "Choose a different filename to keep the source video."
             return
         }
@@ -2129,22 +2135,25 @@ final class EditorModel: ObservableObject {
         let overlays = (hidden.contains(.text) ? [] : Render.overlays(for: edit.texts, canvas: edit.canvas)) + Render.stepCaptions(edit)
         let captionTimes = options.burnIn ? edit.captions.map { ($0, self.captionWords($0)) } : []
         let captionStyle = edit.captionStyle
-        if options.srt || options.vtt {
-            do { _ = try writeSubtitles(beside: url, srt: options.srt, vtt: options.vtt) } catch {
-                fail("Couldn't save the caption files: \(error.localizedDescription)")
-            }
-        }
+        let srt = options.srt, vtt = options.vtt
         let marks = hidden.contains(.input) ? [] : inputMarks
         let muted = hidden.contains(.audio)
         let silences = micMutes
-        run {
+        exporting.start(name: url.lastPathComponent, facts: FeedbackReport.facts(self)) { work in
+            let started = Date()
             let captions = captionTimes.isEmpty ? [] : await Render.captionStills(captionTimes, style: captionStyle, canvas: snapshot.canvas)
             let render = try await Render(edit: snapshot, muted: muted, silences: silences)
-            try await render.export(to: url, overlays: overlays, captions: captions, inputs: marks)
-            self.exported = url
-            AccessibilityNotification.Announcement("Exported \(url.lastPathComponent)").post()
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { if self.exported == url { self.exported = nil } }
+            try await render.export(to: url, overlays: overlays, captions: captions, inputs: marks, work: work)
+            // Caption files come last, so a stopped export doesn't replace the ones already there.
+            var note: String?
+            if srt || vtt {
+                do {
+                    let files = try snapshot.writeSubtitles(beside: url, srt: srt, vtt: vtt)
+                    note = "Captions saved beside it: " + files.map(\.lastPathComponent).joined(separator: ", ")
+                } catch { note = "The caption files couldn’t be saved: \(error.localizedDescription)" }
+            }
+            return .init(url: url, size: ExportRun.size(of: url), length: Double(snapshot.count) / Double(frameRate),
+                         took: Date().timeIntervalSince(started), note: note)
         }
     }
 }

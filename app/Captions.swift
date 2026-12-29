@@ -343,19 +343,21 @@ extension EditorModel {
     func caption(at frame: Int) -> CaptionItem? {
         edit.captions.last { $0.first <= frame && frame < $0.end }
     }
+}
 
+extension Edit {
     /// Writes the captions as SubRip and WebVTT files beside `movie`.
     func writeSubtitles(beside movie: URL, srt: Bool, vtt: Bool) throws -> [URL] {
         var written: [URL] = []
         let base = movie.deletingPathExtension()
         if srt {
             let url = base.appendingPathExtension("srt")
-            try Subtitles.srt(edit.captions, style: edit.captionStyle).write(to: url, atomically: true, encoding: .utf8)
+            try Subtitles.srt(captions, style: captionStyle).write(to: url, atomically: true, encoding: .utf8)
             written.append(url)
         }
         if vtt {
             let url = base.appendingPathExtension("vtt")
-            try Subtitles.vtt(edit.captions, style: edit.captionStyle).write(to: url, atomically: true, encoding: .utf8)
+            try Subtitles.vtt(captions, style: captionStyle).write(to: url, atomically: true, encoding: .utf8)
             written.append(url)
         }
         return written

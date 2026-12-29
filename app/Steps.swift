@@ -604,6 +604,7 @@ extension EditorModel {
     func exportCurrent() { if viewMode == .steps { exportPage() } else { export() } }
 
     func exportPage() {
+        guard !exporting.isRunning else { exporting.sheet = true; return }
         guard !edit.clips.isEmpty else { status = EditorError.empty.localizedDescription; return }
         player.pause()
         exportingPage = true

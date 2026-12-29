@@ -1227,7 +1227,44 @@ struct Render {
         }
     }
 
-    func export(to url: URL, overlays: [Overlay] = [], captions: [Overlay] = [], inputs: [InputMark] = []) async throws {
+    /// The export's pieces of work, each with about how long it takes (measured on an M4 Pro; only the shares matter).
+    struct ExportPlan: Sendable {
+        var sound: Int?
+        var clips: [Int] = []
+        var layers: [Int] = []
+        var combine = 0
+        var finish = 0
+    }
+
+    /// Lists the work before any of it starts, so progress is out of all of it.
+    func plan(_ work: ExportWork, overlays: [Overlay] = [], captions: [Overlay] = [], inputs: [InputMark] = []) -> ExportPlan {
+        var plan = ExportPlan()
+        let size = canvas.size.width * canvas.size.height / 1_000_000
+        if audioMix != nil { plan.sound = work.plan(.sound, cost: 0.2 + 0.0004 * Double(frames)) }
+        plan.clips = segments.map { s in
+            work.plan(.clips, cost: 0.3 + Double(s.frameCount) * 0.004 * size + (s.effects.isEmpty ? 0 : Double(s.frameCount) * 0.02))
+        }
+        plan.layers = layers.map { l in
+            let area = l.box.width * l.box.height / 1_000_000
+            return work.plan(.overlays, cost: 0.3 + Double(l.frameCount) * (0.004 + 0.01 * area) + (l.effects.isEmpty ? 0 : Double(l.frameCount) * 0.02))
+        }
+        let drawn = !(overlays.isEmpty && layers.isEmpty && inputs.isEmpty && captions.isEmpty)
+        plan.combine = work.plan(.combine, cost: drawn ? 0.3 + Double(frames) * 0.004 * size : 0.2)
+        plan.finish = work.plan(.finish, cost: 0.5)
+        var extras: [String] = []
+        if !layers.isEmpty { extras.append("overlays") }
+        if !inputs.isEmpty { extras.append("clicks") }
+        if !overlays.isEmpty { extras.append("text") }
+        if !captions.isEmpty { extras.append("captions") }
+        work.describe(extras: extras.isEmpty ? "Joining clips"
+                      : "Adding " + (extras.count > 1 ? extras.dropLast().joined(separator: ", ") + " and " : "") + extras.last!)
+        return plan
+    }
+
+    /// - Parameter work: told how far along it is, and can stop it. - Parameter plan: from `plan`, when it was made earlier.
+    func export(to url: URL, overlays: [Overlay] = [], captions: [Overlay] = [], inputs: [InputMark] = [],
+                work: ExportWork = ExportWork(), plan made: ExportPlan? = nil) async throws {
+        let plan = made ?? plan(work, overlays: overlays, captions: captions, inputs: inputs)
         let slices = segments
         let layers = layers
         let total = frames
@@ -1235,24 +1272,37 @@ struct Render {
         // The sound is mixed by AVFoundation with the same volumes and fades the preview plays,
         // then laid under the picture FFmpeg makes.
         var sound: URL?
-        if let audioMix {
+        defer { if let sound { try? FileManager.default.removeItem(at: sound) } }
+        if let audioMix, let unit = plan.sound {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("demo-it-mix-\(UUID().uuidString).m4a")
             guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
                 throw EditorError.exportFailed("Couldn't mix the sound.")
             }
             session.audioMix = audioMix
             session.timeRange = CMTimeRange(start: .zero, duration: asset.duration)
-            try await session.export(to: file, as: .m4a)
             sound = file
+            nonisolated(unsafe) let mixing = session
+            try await work.doing(unit) {
+                // Cancelling its task is what ends an export for sure: `cancelExport` can leave this waiting for ever.
+                let mix = Task { try await mixing.export(to: file, as: .m4a) }
+                let stop = work.onStop { mix.cancel() }
+                let watch = Task {
+                    for await state in mixing.states(updateInterval: 0.25) {
+                        if case .exporting(let progress) = state { work.set(unit, progress.fractionCompleted) }
+                    }
+                }
+                defer { watch.cancel(); work.forget(stop) }
+                try await mix.value
+            }
         }
-        defer { if let sound { try? FileManager.default.removeItem(at: sound) } }
         try await Task.detached(priority: .userInitiated) {
-            try Self.encode(slices, canvas: canvas, background: background, layers: layers, overlays: overlays, captions: captions, marks: inputs, sound: sound, total: total, to: url)
+            try Self.encode(slices, canvas: canvas, background: background, layers: layers, overlays: overlays, captions: captions, marks: inputs, sound: sound, total: total, to: url, work: work, plan: plan)
         }.value
     }
 
     nonisolated private static func encode(_ segments: [Segment], canvas: VideoShape, background: CanvasBackground?, layers: [LayerSegment], overlays: [Overlay], captions: [Overlay] = [],
-                                           marks: [InputMark], sound: URL? = nil, total: Int = 0, to url: URL) throws {
+                                           marks: [InputMark], sound: URL? = nil, total: Int = 0, to url: URL,
+                                           work: ExportWork, plan: ExportPlan) throws {
         let manager = FileManager.default
         // The copy inside the app comes first. Homebrew's is only for builds made without it.
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ffmpeg").path
@@ -1261,16 +1311,16 @@ struct Render {
         }) else {
             throw EditorError.exportUnavailable
         }
-        let work = url.deletingLastPathComponent().appendingPathComponent(".social-export-\(UUID().uuidString)")
-        try manager.createDirectory(at: work, withIntermediateDirectories: false)
-        defer { try? manager.removeItem(at: work) }
+        let folder = url.deletingLastPathComponent().appendingPathComponent(".social-export-\(UUID().uuidString)")
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
 
         // Anything drawn over the clips means a second pass, so the first one is kept close to lossless.
         let plain = overlays.isEmpty && layers.isEmpty && marks.isEmpty && captions.isEmpty
         // What shows after the main clips end, under whatever plays on.
         let empty = background?.fill ?? "black"
-        var playlist = ""
-        for (index, segment) in segments.enumerated() {
+        try all(segments.count) { index in
+            let segment = segments[index], unit = plan.clips[index]
             let name = "segment-\(index).mp4"
             let frame = framing(size: segment.sourceSize, placement: nil, zoom: segment.zoom, canvas: canvas)
             let width = Int(ceil(segment.sourceSize.width * frame.scale / 2)) * 2
@@ -1287,22 +1337,23 @@ struct Render {
             var source = segment.file.path
             if !segment.effects.isEmpty {
                 // Effects are drawn by Core Image into an upright copy of just this stretch, then framed as usual.
-                let baked = work.appendingPathComponent("fx-segment-\(index).mov")
+                let baked = folder.appendingPathComponent("fx-segment-\(index).mov")
                 try EffectBake.render(file: segment.file, sourceStart: segment.sourceStart, frames: segment.frameCount,
-                                      upright: segment.upright, size: segment.sourceSize, effects: segment.effects, to: baked)
+                                      upright: segment.upright, size: segment.sourceSize, effects: segment.effects, to: baked,
+                                      progress: { try work.check(); work.set(unit, 0.7 * $0) })
                 source = baked.path
             }
-            try ffmpeg(executable, directory: work, arguments: [
+            try ffmpeg(executable, directory: folder, arguments: [
                 "-ss", seconds, "-i", source, "-map", "0:v:0", "-an",
                 "-vf", filter, "-frames:v", String(segment.frameCount)
-            ] + h264(plain ? .final : .working) + [name])
-            playlist += "file '\(name)'\n"
+            ] + h264(plain ? .final : .working) + [name], work: work, unit: unit, frames: segment.frameCount, after: segment.effects.isEmpty ? 0 : 0.7)
         }
-        try playlist.write(to: work.appendingPathComponent("clips.txt"), atomically: true, encoding: .utf8)
-        let joined = work.appendingPathComponent(plain ? "export.mp4" : "joined.mp4")
-        try ffmpeg(executable, directory: work, arguments: [
+        let playlist = segments.indices.map { "file 'segment-\($0).mp4'\n" }.joined()
+        try playlist.write(to: folder.appendingPathComponent("clips.txt"), atomically: true, encoding: .utf8)
+        let joined = folder.appendingPathComponent(plain ? "export.mp4" : "joined.mp4")
+        try ffmpeg(executable, directory: folder, arguments: [
             "-f", "concat", "-safe", "1", "-i", "clips.txt", "-c", "copy", "-movflags", "+faststart", joined.lastPathComponent
-        ])
+        ], work: work, unit: plain ? plan.combine : nil)
         var temporary = joined
         if !plain {
             // One more pass lays the overlay clips, then each text image, over the joined clips.
@@ -1322,12 +1373,59 @@ struct Render {
             // stream that starts a tick early loses its last frame.
             func from(_ frame: Int) -> String { "setpts=PTS-STARTPTS+round(\(frame)/\(frameRate)/TB)" }
             func still(_ png: Data, _ name: String, first: Int, end: Int, at origin: CGPoint = .zero) throws {
-                try png.write(to: work.appendingPathComponent(name))
+                try png.write(to: folder.appendingPathComponent(name))
                 input += 1
                 inputs += ["-i", name]
                 let out = "s\(input)"
                 graph.append("[\(last)][\(input):v]overlay=\(Int(origin.x.rounded())):\(Int(origin.y.rounded())):eof_action=repeat:enable='between(n,\(first),\(max(first, end - 1)))'[\(out)]")
                 last = out
+            }
+            try all(layers.count) { index in
+                let layer = layers[index], unit = plan.layers[index]
+                // The clip in its box: scaled and moved as the crop says, cut to its mask, with its border,
+                // then turned. The mask, border and shadow are the same images the preview draws.
+                let name = "layer-\(index).mov"
+                let mask = "mask-\(index).png"
+                try layer.mask.write(to: folder.appendingPathComponent(mask))
+                var sourceInputs = ["-i", mask]
+                let w = Int(layer.box.width), h = Int(layer.box.height)
+                let c = layer.content
+                let cx = max(0, -Int(c.minX)), cy = max(0, -Int(c.minY))
+                let px = max(0, Int(c.minX)), py = max(0, Int(c.minY))
+                let cw = max(2, min(Int(c.width) - cx, w - px)), ch = max(2, min(Int(c.height) - cy, h - py))
+                // With the background removed, the copy has its own alpha: the box's mask multiplies it.
+                let cutout = layer.effects.cutsOut
+                let (seconds, timing) = layer.effects.isEmpty ? seek(layer.sourceStart, age: layer.age) : seek(.zero, age: 0)
+                var filter = "[0:v]\(timing),tpad=stop_mode=clone:stop=\(layer.frameCount),scale=\(Int(c.width)):\(Int(c.height)):flags=lanczos,setsar=1,format=rgba,"
+                    + "crop=\(cw):\(ch):\(cx):\(cy),pad=\(w):\(h):\(min(px, w - cw)):\(min(py, h - ch)):color=\(cutout ? "black@0" : "black")[v];"
+                    + "[1:v]format=gray,scale=\(w):\(h)[m];"
+                    + (cutout ? "[v]split[v1][v2];[v2]alphaextract[va];[va][m]blend=all_mode=multiply[am];[v1][am]alphamerge[a]"
+                              : "[v][m]alphamerge[a]")
+                var tail = "a"
+                if let border = layer.border {
+                    try border.write(to: folder.appendingPathComponent("border-\(index).png"))
+                    sourceInputs += ["-i", "border-\(index).png"]
+                    filter += ";[a][2:v]overlay=0:0[b]"
+                    tail = "b"
+                }
+                if layer.rotation != 0 {
+                    let angle = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), layer.rotation * .pi / 180)
+                    filter += ";[\(tail)]rotate=\(angle):ow='ceil(rotw(\(angle))/2)*2':oh='ceil(roth(\(angle))/2)*2':c=none:bilinear=1[r]"
+                    tail = "r"
+                }
+                var source = layer.file.path
+                if !layer.effects.isEmpty {
+                    let baked = folder.appendingPathComponent("fx-layer-\(index).mov")
+                    try EffectBake.render(file: layer.file, sourceStart: layer.sourceStart, frames: layer.frameCount,
+                                          upright: layer.upright, size: layer.uprightSize, effects: layer.effects, to: baked,
+                                          progress: { try work.check(); work.set(unit, 0.7 * $0) })
+                    source = baked.path
+                }
+                try ffmpeg(executable, directory: folder, arguments: ["-ss", seconds, "-i", source] + sourceInputs + [
+                    "-filter_complex", filter,
+                    "-map", "[\(tail)]", "-an", "-frames:v", String(layer.frameCount),
+                    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", name
+                ], work: work, unit: unit, frames: layer.frameCount, after: layer.effects.isEmpty ? 0 : 0.7)
             }
             for (index, layer) in layers.enumerated() {
                 let end = layer.start + layer.frameCount
@@ -1355,49 +1453,7 @@ struct Render {
                     last = "bk\(index)f"
                 }
                 if let png = layer.shadow { try still(png, "shadow-\(index).png", first: layer.start, end: end) }
-                // The clip in its box: scaled and moved as the crop says, cut to its mask, with its border,
-                // then turned. The mask, border and shadow are the same images the preview draws.
                 let name = "layer-\(index).mov"
-                let mask = "mask-\(index).png"
-                try layer.mask.write(to: work.appendingPathComponent(mask))
-                var sourceInputs = ["-i", mask]
-                let w = Int(layer.box.width), h = Int(layer.box.height)
-                let c = layer.content
-                let cx = max(0, -Int(c.minX)), cy = max(0, -Int(c.minY))
-                let px = max(0, Int(c.minX)), py = max(0, Int(c.minY))
-                let cw = max(2, min(Int(c.width) - cx, w - px)), ch = max(2, min(Int(c.height) - cy, h - py))
-                // With the background removed, the copy has its own alpha: the box's mask multiplies it.
-                let cutout = layer.effects.cutsOut
-                let (seconds, timing) = layer.effects.isEmpty ? seek(layer.sourceStart, age: layer.age) : seek(.zero, age: 0)
-                var filter = "[0:v]\(timing),tpad=stop_mode=clone:stop=\(layer.frameCount),scale=\(Int(c.width)):\(Int(c.height)):flags=lanczos,setsar=1,format=rgba,"
-                    + "crop=\(cw):\(ch):\(cx):\(cy),pad=\(w):\(h):\(min(px, w - cw)):\(min(py, h - ch)):color=\(cutout ? "black@0" : "black")[v];"
-                    + "[1:v]format=gray,scale=\(w):\(h)[m];"
-                    + (cutout ? "[v]split[v1][v2];[v2]alphaextract[va];[va][m]blend=all_mode=multiply[am];[v1][am]alphamerge[a]"
-                              : "[v][m]alphamerge[a]")
-                var tail = "a"
-                if let border = layer.border {
-                    try border.write(to: work.appendingPathComponent("border-\(index).png"))
-                    sourceInputs += ["-i", "border-\(index).png"]
-                    filter += ";[a][2:v]overlay=0:0[b]"
-                    tail = "b"
-                }
-                if layer.rotation != 0 {
-                    let angle = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), layer.rotation * .pi / 180)
-                    filter += ";[\(tail)]rotate=\(angle):ow='ceil(rotw(\(angle))/2)*2':oh='ceil(roth(\(angle))/2)*2':c=none:bilinear=1[r]"
-                    tail = "r"
-                }
-                var source = layer.file.path
-                if !layer.effects.isEmpty {
-                    let baked = work.appendingPathComponent("fx-layer-\(index).mov")
-                    try EffectBake.render(file: layer.file, sourceStart: layer.sourceStart, frames: layer.frameCount,
-                                          upright: layer.upright, size: layer.uprightSize, effects: layer.effects, to: baked)
-                    source = baked.path
-                }
-                try ffmpeg(executable, directory: work, arguments: ["-ss", seconds, "-i", source] + sourceInputs + [
-                    "-filter_complex", filter,
-                    "-map", "[\(tail)]", "-an", "-frames:v", String(layer.frameCount),
-                    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", name
-                ])
                 input += 1
                 inputs += ["-i", name]
                 graph.append("[\(input):v]\(from(layer.start))[l\(input)]")
@@ -1413,7 +1469,7 @@ struct Render {
                     for f in 0..<count {
                         guard let image = InputArt.click(mark.style, progress: CGFloat(f) / CGFloat(count)) else { continue }
                         side = image.width
-                        try LayerArt.png(image).write(to: work.appendingPathComponent(String(format: "click-%d-%03d.png", index, f)))
+                        try LayerArt.png(image).write(to: folder.appendingPathComponent(String(format: "click-%d-%03d.png", index, f)))
                     }
                     guard side > 0 else { continue }
                     input += 1
@@ -1434,7 +1490,7 @@ struct Render {
                 // Captions are one stream of stills: each image held for its frames, a clear one between,
                 // so a long transcript adds one input rather than hundreds.
                 let fmt = { (frames: Int) in String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(frames) / Double(frameRate)) }
-                try CaptionText.clearFrame(canvas).write(to: work.appendingPathComponent("caption-clear.png"))
+                try CaptionText.clearFrame(canvas).write(to: folder.appendingPathComponent("caption-clear.png"))
                 var list = "ffconcat version 1.0\n"
                 var at = 0
                 // A look that comes back (a word's state, a blink) reuses its file.
@@ -1446,43 +1502,45 @@ struct Render {
                     let name = names[caption.png] ?? "caption-\(names.count).png"
                     if names[caption.png] == nil {
                         names[caption.png] = name
-                        try caption.png.write(to: work.appendingPathComponent(name))
+                        try caption.png.write(to: folder.appendingPathComponent(name))
                     }
                     list += "file '\(name)'\nduration \(fmt(end - first))\n"
                     at = end
                 }
                 // The last entry is listed again so its duration counts, then the picture goes clear.
                 list += "file 'caption-clear.png'\nduration \(fmt(1))\nfile 'caption-clear.png'\n"
-                try list.write(to: work.appendingPathComponent("captions.txt"), atomically: true, encoding: .utf8)
+                try list.write(to: folder.appendingPathComponent("captions.txt"), atomically: true, encoding: .utf8)
                 input += 1
                 inputs += ["-f", "concat", "-safe", "0", "-i", "captions.txt"]
                 graph.append("[\(input):v]fps=\(frameRate),format=rgba,setpts=PTS-STARTPTS[cap]")
                 graph.append("[\(last)][cap]overlay=0:0:eof_action=pass:repeatlast=0[captioned]")
                 last = "captioned"
             }
-            temporary = work.appendingPathComponent("export.mp4")
-            try ffmpeg(executable, directory: work, arguments: inputs + [
+            temporary = folder.appendingPathComponent("export.mp4")
+            try ffmpeg(executable, directory: folder, arguments: inputs + [
                 "-filter_complex", graph.joined(separator: ";"), "-map", "[\(last)]"
             ] + h264(.final) + [
                 "-movflags", "+faststart", temporary.lastPathComponent
-            ])
+            ], work: work, unit: plan.combine, frames: mainFrames + max(0, extra))
         }
         if let sound {
             // Picture as made; sound as AAC at 48 kHz, padded with silence if the picture runs longer.
-            let muxed = work.appendingPathComponent("with-sound.mp4")
+            let muxed = folder.appendingPathComponent("with-sound.mp4")
             // Sound that runs past the picture (narration over the end) plays over the background color.
             let pictureFrames = max(segments.reduce(0) { $0 + $1.frameCount }, layers.map { $0.start + $0.frameCount }.max() ?? 0)
             let pad = total - pictureFrames
             let video: [String] = pad > 0
                 ? ["-vf", "tpad=stop_mode=add:stop=\(pad):color=\(empty)"] + h264(.final)
                 : ["-c:v", "copy"]
-            try ffmpeg(executable, directory: work, arguments: [
+            try ffmpeg(executable, directory: folder, arguments: [
                 "-i", temporary.lastPathComponent, "-i", sound.path, "-map", "0:v:0", "-map", "1:a:0"] + video + [
                 "-af", "apad", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest",
                 "-movflags", "+faststart", muxed.lastPathComponent
-            ])
+            ], work: work, unit: plan.finish, frames: total)
             temporary = muxed
         }
+        // The last moment to stop: from here the file goes into place.
+        try work.check()
         if manager.fileExists(atPath: url.path) {
             _ = try manager.replaceItemAt(url, withItemAt: temporary)
         } else {
@@ -1548,20 +1606,58 @@ struct Render {
         return ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-profile:v", "high", "-bf", "0", "-g", "60"] + amount + ["-pix_fmt", "yuv420p"]
     }
 
-    nonisolated private static func ffmpeg(_ executable: String, directory: URL, arguments: [String]) throws {
-        let process = Process()
-        let errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.currentDirectoryURL = directory
-        process.arguments = ["-nostdin", "-hide_banner", "-loglevel", "error"] + arguments
-        process.standardError = errors
-        process.standardOutput = FileHandle.nullDevice
-        try process.run()
-        let detail = errors.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        if process.terminationStatus != 0 {
-            throw EditorError.exportFailed(String(decoding: detail, as: UTF8.self))
+    /// Runs FFmpeg to the end. Its own count of frames made moves `unit` on, from `after` to 1.
+    nonisolated private static func ffmpeg(_ executable: String, directory: URL, arguments: [String], work: ExportWork,
+                                           unit: Int?, frames: Int = 0, after: Double = 0) throws {
+        func run() throws {
+            let process = Process()
+            let errors = Pipe(), progress = Pipe()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.currentDirectoryURL = directory
+            process.arguments = ["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-stats_period", "0.25", "-progress", "pipe:1"] + arguments
+            process.standardError = errors
+            process.standardOutput = progress
+            progress.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil; return }
+                guard let unit, frames > 0 else { return }
+                // Reports are short lines, "frame=123". A line split between two reads is only a missed report.
+                let count = String(decoding: data, as: UTF8.self).split(separator: "\n").last { $0.hasPrefix("frame=") }
+                if let n = count.flatMap({ Double($0.dropFirst(6).trimmingCharacters(in: .whitespaces)) }) {
+                    work.set(unit, min(0.99, after + (1 - after) * n / Double(frames)))
+                }
+            }
+            defer { progress.fileHandleForReading.readabilityHandler = nil }
+            try work.start(process)
+            defer { work.ended(process) }
+            let detail = errors.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            try work.check()
+            if process.terminationStatus != 0 {
+                throw EditorError.exportFailed(String(decoding: detail, as: UTF8.self))
+            }
         }
+        if let unit { try work.doing(unit, run) } else { try work.check(); try run() }
+    }
+
+    /// How many clips are drawn at once.
+    nonisolated static let together = 3
+
+    /// Does `count` pieces of work, a few at a time. The first that fails ends the rest.
+    nonisolated private static func all(_ count: Int, _ body: @escaping @Sendable (Int) throws -> Void) throws {
+        let queue = OperationQueue(), lock = NSLock()
+        queue.maxConcurrentOperationCount = together
+        queue.qualityOfService = .userInitiated
+        nonisolated(unsafe) var failed: Error?
+        for i in 0..<count {
+            queue.addOperation {
+                lock.lock(); let over = failed != nil; lock.unlock()
+                if over { return }
+                do { try autoreleasepool { try body(i) } } catch { lock.lock(); if failed == nil { failed = error }; lock.unlock() }
+            }
+        }
+        queue.waitUntilAllOperationsAreFinished()
+        if let failed { throw failed }
     }
 }
 
@@ -1715,7 +1811,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let model = CaptureCoordinator.shared.model
         // While it's starting, nothing has been recorded yet.
-        guard model.isCapturing, model.phase != .starting else { return .terminateNow }
+        guard model.isCapturing, model.phase != .starting else { return askAboutExport() }
         // Asked again: this answer replaces the last one.
         quitTask?.cancel()
         quitTask = nil
@@ -1734,10 +1830,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .alertFirstButtonReturn:
             Self.quitAnswer = .whenSaved
             quitWhenSaved()
-        case .alertThirdButtonReturn: return .terminateNow
+        case .alertThirdButtonReturn: return askAboutExport()
         default:
             Self.quitAnswer = .stay
             Relaunch.cancel()
+        }
+        return .terminateCancel
+    }
+
+    /// Quitting stops an export part way, so ask first. Either way nothing half made is left behind.
+    private func askAboutExport() -> NSApplication.TerminateReply {
+        let run = EditorModel.shared.exporting
+        guard run.isRunning else { return .terminateNow }
+        quitTask?.cancel()
+        let alert = NSAlert()
+        alert.messageText = "demo it is still exporting"
+        alert.informativeText = "\(run.name) is \(run.percent)% done. If you stop it, you’ll need to export again."
+        alert.addButton(withTitle: "Quit When Done")
+        alert.addButton(withTitle: "Don’t Quit").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Stop Export and Quit").hasDestructiveAction = true
+        NSApp.activate()
+        let answer = alert.runModal()
+        guard answer != .alertSecondButtonReturn else { Relaunch.cancel(); return .terminateCancel }
+        quitTask = Task {
+            if answer == .alertThirdButtonReturn { await run.cancelAndWait() } else { await run.wait() }
+            guard !Task.isCancelled else { return }
+            // It stays open to say what went wrong.
+            if case .failed = run.phase { Relaunch.cancel(); return }
+            NSApp.terminate(nil)
         }
         return .terminateCancel
     }

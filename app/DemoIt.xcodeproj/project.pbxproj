@@ -38,6 +38,7 @@
 		D2EE67BCF5E41CB576DB2442 /* MediaSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E879707D12E5A99056C0F79 /* MediaSettings.swift */; };
 		DF409D36201CE2CC7381B0F3 /* ffmpeg in CopyFiles */ = {isa = PBXBuildFile; fileRef = 22830F3D6E83AAE77ED3AC5F /* ffmpeg */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		E401B4C3DE12C880D0D2CA36 /* Compositor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CC28E2DC7E6A5863FF9CD22 /* Compositor.swift */; };
+		EA0A64FCC64A320F735039A3 /* ExportProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65310E6B2A9555B1A2D9961B /* ExportProgress.swift */; };
 		EF00C83D5329B250B242B9AF /* EditorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F850651040277FD6E20A7D87 /* EditorViews.swift */; };
 		F254156FBF32183E91E5EDA7 /* CaptionStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6666D12F481A0800E3518E6E /* CaptionStyles.swift */; };
 		F6F5A65700DB0463F521094D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 618FEBCE1B0671EBBF97EF73 /* Assets.xcassets */; };
@@ -81,6 +82,7 @@
 		56FEE0E8D9FA0EEC85899009 /* ScreenRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenRecorder.swift; sourceTree = "<group>"; };
 		618FEBCE1B0671EBBF97EF73 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		64052D6ACBD606C2851A3692 /* Licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Licenses; sourceTree = SOURCE_ROOT; };
+		65310E6B2A9555B1A2D9961B /* ExportProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportProgress.swift; sourceTree = "<group>"; };
 		6644113DDBABF8B7140B8753 /* TutorialPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TutorialPage.swift; sourceTree = "<group>"; };
 		6666D12F481A0800E3518E6E /* CaptionStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionStyles.swift; sourceTree = "<group>"; };
 		6E860CB5BDA678BDDA9BAD85 /* Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
@@ -174,6 +176,7 @@
 				052DB79C68DD8B6C864C6CE3 /* Editor.swift */,
 				F850651040277FD6E20A7D87 /* EditorViews.swift */,
 				16215E8B8B088DD7850312F8 /* Effects.swift */,
+				65310E6B2A9555B1A2D9961B /* ExportProgress.swift */,
 				7C8EE5EF1C4CB7258006FD6C /* Feedback.swift */,
 				78FA88D962889662ED0E105F /* FontChooser.swift */,
 				279B295F0A524C9873411B1E /* Info.plist */,
@@ -296,6 +299,7 @@
 				CFDF30C743E945C42A649655 /* Editor.swift in Sources */,
 				EF00C83D5329B250B242B9AF /* EditorViews.swift in Sources */,
 				225694EF39C00130A86D428B /* Effects.swift in Sources */,
+				EA0A64FCC64A320F735039A3 /* ExportProgress.swift in Sources */,
 				5D3E9203A3FA1BBE875DF57E /* Feedback.swift in Sources */,
 				19FEFF158034C69C97282ABF /* FontChooser.swift in Sources */,
 				D2EE67BCF5E41CB576DB2442 /* MediaSettings.swift in Sources */,
