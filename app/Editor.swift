@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 // MARK: - Editor state
 
-/// Everything the editor window shows and changes. One shared instance, so menu commands can reach it.
 /// The playhead, apart from the rest of the editor's state so a new frame redraws only what shows it.
 @MainActor
 final class PlayClock: ObservableObject {
@@ -24,6 +23,7 @@ struct FollowsPlayhead: DynamicProperty {
     var projectedValue: ObservedObject<EditorModel>.Wrapper { $model }
 }
 
+/// Everything the editor window shows and changes. One shared instance, so menu commands can reach it.
 @MainActor
 final class EditorModel: ObservableObject {
     static let shared = EditorModel()

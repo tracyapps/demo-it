@@ -27,7 +27,7 @@ groups=("$@"); [[ $# -gt 0 ]] || groups=(cuts sync together sound transcript exp
 # The spoken recording is made once, then the groups run side by side, each with a home folder of its own.
 run prepare > "$work/prepare.log" 2>&1 || { cat "$work/prepare.log"; exit 1; }
 # Stopped early, it takes the tests with it: one left running holds on to the Mac's video decoders.
-trap 'for p in "${pids[@]}"; do pkill -P "$p"; done' EXIT; trap 'exit 130' INT TERM HUP
+trap 'for p in "${pids[@]}"; do pkill -P "$p" || true; done' EXIT; trap 'exit 130' INT TERM HUP
 pids=(); for g in "${groups[@]}"; do run "$g" > "$work/$g.log" 2>&1 & pids+=($!); done
 bad=0; for i in "${!groups[@]}"; do wait "${pids[$i]}" || bad=1; cat "$work/${groups[$i]}.log"; done
 exit $bad
