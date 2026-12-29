@@ -437,13 +437,13 @@ struct AudioLane: View {
         let starts = model.edit.starts
         ZStack(alignment: .topLeading) {
             // A clip whose sound was unlinked draws nothing here: its sound is now the item in its place.
-            ForEach(Array(model.edit.clips.enumerated()), id: \.element.id) { index, clip in
+            ForEach(Array(model.edit.clips.enumerated()).filter { look.shows(.clip($1.id), starts[$0], starts[$0] + $1.count) }, id: \.element.id) { index, clip in
                 if !clip.audio.detached {
                     AudioBlock(model: model, look: look, index: index, clip: clip, start: starts[index], peaks: model.waveform(clip.file)).equatable()
                 }
             }
             let lanes = model.soundLanes.row
-            ForEach(model.edit.sounds) { item in
+            ForEach(model.edit.sounds.filter { look.shows(.sound($0.id), $0.start, $0.stop) }) { item in
                 let row = lanes[item.id] ?? 0
                 let name = item.narration ? "Narration" : "Sound"
                 RangeBlock(model: model, look: look, selection: .sound(item.id), track: .audio,

@@ -2765,8 +2765,18 @@ struct ClipStrip: View {
         }
         .background(.quaternary)
         .accessibilityHidden(true)
-        .task(id: "\(clip.id)-\(clip.first)-\(clip.end)-\(Int(height))") { await load() }
+        .task(id: key) { await load() }
     }
+
+    private var key: String { "\(clip.file.path)-\(clip.first)-\(clip.end)-\(Int(height))-\(maxFrames)" }
+
+    /// Strips made before, for when a clip scrolls back into view.
+    private final class Strip { let images: [CGImage]; init(_ images: [CGImage]) { self.images = images } }
+    private static let made: NSCache<NSString, Strip> = {
+        let cache = NSCache<NSString, Strip>()
+        cache.totalCostLimit = 64 << 20
+        return cache
+    }()
 
     /// The strip is cut into parts, one for each moment. A part wider than its picture repeats it.
     @ViewBuilder private func strip(_ size: CGSize) -> some View {
@@ -2786,6 +2796,8 @@ struct ClipStrip: View {
     }
 
     private func load() async {
+        let key = key as NSString
+        if let kept = Self.made.object(forKey: key) { images = kept.images; return }
         let source = AVURLAsset(url: clip.file)
         let generator = AVAssetImageGenerator(asset: source)
         generator.appliesPreferredTrackTransform = true
@@ -2803,6 +2815,7 @@ struct ClipStrip: View {
             if Task.isCancelled { return }
         }
         images = result
+        if result.count == n { Self.made.setObject(Strip(result), forKey: key, cost: result.reduce(0) { $0 + $1.bytesPerRow * $1.height }) }
     }
 }
 

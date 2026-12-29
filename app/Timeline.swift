@@ -10,6 +10,8 @@ struct TimelinePanel: View {
     @State private var viewport: CGFloat = 900
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
     static let chapterRow: CGFloat = 32
     static let rulerRow: CGFloat = 26
@@ -44,7 +46,7 @@ struct TimelinePanel: View {
                         .background(Brand.raised)
                     Rectangle().fill(Brand.hairline).frame(width: 1)
                     ScrollView(.horizontal) {
-                        TimelineContent(model: model, map: map)
+                        TimelineContent(model: model, map: map, near: near)
                             .frame(width: max(map.width, viewport), height: contentHeight, alignment: .topLeading)
                     }
                     .scrollIndicators(.never)
@@ -96,6 +98,14 @@ struct TimelinePanel: View {
         }
         .background(Brand.lanes)
         .clipped()
+    }
+
+    /// The part of the timeline to have blocks for: what's showing and as much again on both sides, in steps so it doesn't
+    /// change with every point scrolled. All of it for VoiceOver and Switch Control, which go through what's off the edge too.
+    private var near: ClosedRange<CGFloat>? {
+        guard !voiceOver, !switchControl else { return nil }
+        let step = max(200, viewport / 2), at = (offset / step).rounded(.down) * step
+        return (at - viewport)...(at + step + 2 * viewport)
     }
 
     /// Zooms the timeline by `factor`, keeping the moment under the pointer where it is.
@@ -240,6 +250,8 @@ struct TrackHeader: View {
 struct TimelineContent: View {
     @ObservedObject var model: EditorModel
     let map: TimelineMap
+    /// See `TimelinePanel.near`.
+    let near: ClosedRange<CGFloat>?
 
     static func y(_ track: EditorModel.Track, lanes: TimelineRows) -> CGFloat {
         let above = EditorModel.Track.allCases.prefix { $0 != track }
@@ -279,7 +291,7 @@ struct TimelineContent: View {
     }
 
     var body: some View {
-        let look = BlockLook(model, map: map)
+        let look = BlockLook(model, map: map, near: near)
         ZStack(alignment: .topLeading) {
             laneRows
             ChaptersRow(model: model, map: map)
@@ -333,7 +345,7 @@ struct TimelineContent: View {
 
     private func zoomItems(_ look: BlockLook) -> some View {
         let numbers = Dictionary(uniqueKeysWithValues: model.edit.zooms.sorted { $0.first < $1.first }.enumerated().map { ($1.id, $0 + 1) })
-        return ForEach(model.edit.zooms) { zoom in
+        return ForEach(model.edit.zooms.filter { look.shows(.zoom($0.id), $0.first, $0.end) }) { zoom in
             let number = numbers[zoom.id] ?? 1
             RangeBlock(model: model, look: look, selection: .zoom(zoom.id), track: .zoom,
                        first: zoom.first, end: zoom.end,
@@ -347,7 +359,7 @@ struct TimelineContent: View {
 
     private func textItems(_ look: BlockLook) -> some View {
         let rows = model.textLanes.row, top = y(.text) + 4
-        return ForEach(model.edit.texts) { item in
+        return ForEach(model.edit.texts.filter { look.shows(.text($0.id), $0.first, $0.end) }) { item in
             RangeBlock(model: model, look: look, selection: .text(item.id), track: .text,
                        first: item.first, end: item.end, title: item.text, detail: "", trailing: "",
                        style: .raised, symbol: "textformat").equatable()
@@ -359,7 +371,7 @@ struct TimelineContent: View {
         let numbers = Dictionary(uniqueKeysWithValues: model.edit.captions.sorted { $0.first < $1.first }.enumerated().map { ($1.id, $0 + 1) })
         let top = y(.caption) + 4
         return ZStack(alignment: .topLeading) {
-            ForEach(model.edit.captions) { item in
+            ForEach(model.edit.captions.filter { look.shows(.caption($0.id), $0.first, $0.end) }) { item in
                 let number = numbers[item.id] ?? 1
                 RangeBlock(model: model, look: look, selection: .caption(item.id), track: .caption,
                            first: item.first, end: item.end, title: item.text, detail: "", trailing: "",
@@ -387,7 +399,7 @@ struct TimelineContent: View {
         let main = y(.video) + CGFloat(lanes.overlay) * TimelinePanel.row
         let starts = model.edit.starts
         return ZStack(alignment: .topLeading) {
-            ForEach(Array(model.edit.clips.enumerated()), id: \.element.id) { index, clip in
+            ForEach(Array(model.edit.clips.enumerated()).filter { look.shows(.clip($1.id), starts[$0], starts[$0] + $1.count) }, id: \.element.id) { index, clip in
                 ClipBlock(model: model, look: look, index: index, clip: clip, start: starts[index]).equatable()
                     .offset(y: main + 4)
             }
@@ -399,7 +411,7 @@ struct TimelineContent: View {
         let rows = LayerClip.rows(model.edit.layers).row
         let numbers = model.overlayNumbers
         let linked = Set(model.edit.sounds.compactMap(\.linkedLayer))
-        return ForEach(model.edit.layers) { layer in
+        return ForEach(model.edit.layers.filter { look.shows(.layer($0.id), $0.start, $0.stop) }) { layer in
             let row = rows[layer.id] ?? 0
             let kind = layer.isFullFrame ? "Cutaway" : "Inset"
             RangeBlock(model: model, look: look, selection: .layer(layer.id), track: .video,
@@ -669,9 +681,11 @@ struct BlockLook {
     let inactive: Set<EditorModel.Track>
     let hidden: Set<EditorModel.Track>
     let blade: Bool
+    private let near: ClosedRange<CGFloat>?
 
-    init(_ model: EditorModel, map: TimelineMap) {
+    init(_ model: EditorModel, map: TimelineMap, near: ClosedRange<CGFloat>?) {
         self.map = map
+        self.near = near
         selected = model.selectedSet
         partners = model.linkedToSelection
         var sizes: [EditorModel.Selection: Int] = [:]
@@ -680,6 +694,12 @@ struct BlockLook {
         inactive = model.locked.union(model.collapsed)
         hidden = model.hidden
         blade = model.tool == .blade
+    }
+
+    /// Whether it needs a block now. What's selected always has one, since it may be in the middle of a drag.
+    func shows(_ item: EditorModel.Selection, _ first: Int, _ end: Int) -> Bool {
+        guard let near else { return true }
+        return (map.x(first) <= near.upperBound && map.x(end) >= near.lowerBound) || selected.contains(item)
     }
 }
 
@@ -1055,7 +1075,7 @@ struct InputLane: View {
         let placed = model.placedEvents
         let rows = model.inputLanes.row
         ZStack(alignment: .topLeading) {
-            ForEach(placed) { item in
+            ForEach(placed.filter { let span = model.inputSpan($0); return look.shows(.input($0.key), span.first, span.end) }) { item in
                 let span = model.inputSpan(item)
                 RangeBlock(model: model, look: look, selection: .input(item.key), track: .input,
                            first: span.first, end: span.end, title: item.click ? (item.event.modifiers.map { "\($0) \(item.event.drag == true ? "Drag" : "Click")" } ?? (item.event.drag == true ? "Drag" : "Click")) : (item.event.keys ?? "Shortcut"),
