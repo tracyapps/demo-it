@@ -14,16 +14,16 @@
 
 ### Next
 
-- **Export progress you can see.** How far along an export is, what it's doing and about how long is left.
-- **Smoother editing.** Less waiting while you edit, above all in long videos with many clips.
-- **Change every camera clip at once.** Resize, move or restyle one piece of your camera video and the rest can follow.
-- **Cleaner cuts, and easier editing by words.** Removing pauses and “um”s leaves the words around them whole, and cutting by deleting text takes fewer steps.
 - **Publish from the app.** Put a tutorial online at my.demoit.app from your Mac, and choose who can see it.
 - **Fixes from testers.** What people get stuck on decides what comes after this.
 - **Smoother zooms.** Zooms cut straight in today. An eased zoom is the other choice we want to offer.
 
 ### Later
 
+- **Smoother dragging and trimming in long projects.** Moving and trimming clips keeps up with your pointer, however long the video is.
+- **See and shape each cut.** A sound wave where words were cut, with edges you can drag.
+- **Search your transcript.** Find a word and jump to where you said it.
+- **Reorder by dragging sentences.** Move a sentence in the transcript and its video moves too.
 - **Your own look.** Save your fonts, colors, titles and caption style once, and use them in every demo.
 - **Freeze a frame.** Hold the picture while you explain it.
 - **Sign in with EXP [design].** One account for both apps.
@@ -31,6 +31,10 @@
 
 ### Shipped
 
+- **2026-12-28: Cleaner cuts, and easier editing by words.** Removing pauses and “um”s leaves the words around them whole, and Fix Clipped Words repairs older projects.
+- **2026-12-28: Change all clips together.** Resize, move or restyle one piece of your camera video and the rest can follow.
+- **2026-12-28: Export progress you can see.** How far along an export is, what it's doing and about how long is left. You can keep editing or cancel.
+- **2026-12-28: Faster editing.** Projects open sooner, and playing, trimming and typing captions take less waiting, above all in long videos.
 - **2026-12-24: One recording, more than one shape.** Make a vertical, horizontal or square copy of a project with the same recordings and edits.
 - **2026-12-24: Accounts and profiles.** By invitation while demo it is being tested.
 - **2026-12-23: Export with nothing else to install.** Everything demo it needs is inside the app.
