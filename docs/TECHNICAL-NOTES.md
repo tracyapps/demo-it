@@ -73,6 +73,29 @@ AVFoundation re-encoding failed in the execution environment even for a short ex
 - **Waveforms.** `Waveform.peaks` reads all audio tracks mixed to mono with `AVAssetReaderAudioMixOutput` and keeps the peak of each 1/30 s, off the main thread, once per file. Drawn on a −50…0 dB scale with the clip's gain and fades applied.
 - **Checked (tone and beeps muxed onto the 10.07.18 recording, three clips reordered):** export has an AAC 48 kHz track; a 0 dB clip measures the source's −33.1 dB mean, a −6 dB clip −39.1 dB, a muted clip −91 dB, a 1 s fade-in rises across its first second; beeps at source 7.0 s and 1.0 s land at output 1.02 s and 4.00 s after reordering.
 
+## Export progress
+
+- **The work is listed first.** `Render.plan` gives every piece (sound, each clip, each overlay, the joining pass, finishing) a cost in rough seconds, measured on an M4 Pro, before any of it starts. `ExportWork` adds up cost × share done. The shares come from FFmpeg's `-progress` frame count, `AVAssetExportSession.states` for the sound, and frames baked for effects. A new kind of work needs a unit in the plan, or the bar stands still during it.
+- **What's shown.** `ExportRun` reads the work four times a second. The bar never goes back and stops at 99% until the file is in place. `TimeLeft` speaks only when 5 seconds of guesses agree within 12%, counts down only, and goes quiet when it was far off. `ExportRun` is an object of its own, so a moving bar redraws only the sheet and the toolbar button.
+- **Editing goes on.** The export works from a copy of the edit made at the start. One export runs at a time. `ExportSheetHost` holds the sheet. The page's own sheet has to close before the progress sheet opens, so `startPageExport` runs from its `onDismiss`.
+- **Stopping.** `ExportWork.stop` ends every running FFmpeg (and kills it after 2 s if it's stuck) and cancels the sound's task. Cancel the task, not the session: `cancelExport` can leave `export(to:as:)` waiting for ever. Working files are in a hidden folder beside the destination and go with it; an existing file is replaced only at the very end, and caption files are written after that.
+- **Several at once.** Clips and overlays are drawn three at a time (`Render.together`).
+- **Notifications** are asked for only when someone turns on "Notify me when it’s done". Test programs have no notification center, so it's looked up only inside an app.
+
+## Speed
+
+The editor's views nearly all watch one `EditorModel`, so any published change redraws most of the window. These keep that affordable. Measure with `SpeedTests` in a Release build before changing them.
+
+- **The playhead is apart.** `EditorModel.frame` is kept in `clock` (`PlayClock`), not published by the model. A view that shows something about the current frame must take the model with `@FollowsPlayhead`, not `@ObservedObject`, or it won't update.
+- **Timeline blocks don't watch the model.** `RangeBlock`, `ClipBlock` and `AudioBlock` are `Equatable` and get everything they draw from `BlockLook`. Something new that a block draws must be in what `==` compares, or it goes stale. Gestures and menus ask the model when used.
+- **Only blocks near the screen exist** (`TimelinePanel.near`), plus the selected ones, which may be in a drag. VoiceOver and Switch Control get all of them.
+- **Overlays share video tracks.** Each composition track takes a video decoder and a Mac has few, so overlays that don't overlap in time go on the same track, filled in time order. Keep the `AVURLAsset` alive while its track is inserted: the track doesn't hold it, and the preview fails with -11800.
+- **Overlay art is drawn once per look** (`LayerArt.Look`), since a shadow is as big as the video. PNGs are made only by the export.
+- **Play is made ready** (`prime`) with `preroll` 250 ms after the playhead rests.
+- **Caption presets** play for 6 seconds when the gallery opens, then only under the pointer or the keyboard highlight.
+- **Count by index.** `Edit.count` and `start(of:)` are asked for many times a picture; going through the clips themselves copies each one. Use `Edit.starts` for all of them. In the transcript, ask the `NSMutableAttributedString`'s `mutableString`: its `string` is a copy of everything.
+- **Left for a larger change:** splitting the model so panels watch only what they show; changing the preview's composition instead of rebuilding it; playing very long projects more smoothly.
+
 ## References
 
 - [Apple ScreenCaptureKit stream configuration](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration)
