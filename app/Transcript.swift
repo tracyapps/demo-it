@@ -79,8 +79,9 @@ struct SourceTranscript: Codable, Equatable, Sendable {
 /// Words people say while thinking. Kept as words, so the transcript shows them; "Remove Fillers" offers them.
 enum Fillers {
     static let words: Set<String> = ["um", "umm", "ummm", "uh", "uhh", "uhm", "er", "erm", "ah", "ahh", "hmm", "hm", "mm", "mmm"]
+    private static let around = CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines)
     static func normalized(_ text: String) -> String {
-        text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        text.lowercased().trimmingCharacters(in: around)
     }
     static func isFiller(_ text: String) -> Bool { words.contains(normalized(text)) }
 }

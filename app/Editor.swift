@@ -271,10 +271,12 @@ final class EditorModel: ObservableObject {
     var soundLanes: (row: [UUID: Int], count: Int) {
         var row: [UUID: Int] = [:]
         var total = 0
+        if edit.sounds.isEmpty { return (row, total) }
+        let starts = edit.starts
         // Detached clip sound stays on the clips' own row (-1) where it fits, so detaching changes
         // nothing you can see but the link; it only drops to a row of its own when something's in the way.
         var taken: [(Int, Int)] = edit.clips.indices.compactMap { i in
-            edit.clips[i].audio.detached ? nil : (edit.start(of: i), edit.start(of: i) + edit.clips[i].count)
+            edit.clips[i].audio.detached ? nil : (starts[i], starts[i] + edit.clips[i].count)
         }
         for item in edit.sounds.filter({ !$0.narration }).sorted(by: { ($0.start, $0.stop) < ($1.start, $1.stop) }) {
             if !taken.contains(where: { $0.0 < item.stop && item.start < $0.1 }) {

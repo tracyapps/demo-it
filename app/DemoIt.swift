@@ -726,9 +726,15 @@ struct Edit: Codable {
     /// The tutorial page's own words, and its step order when it differs from the video's.
     var page = TutorialPage()
     /// The main row's length.
-    var mainCount: Int { clips.reduce(0) { $0 + $1.count } }
+    // Asked for many times for each picture, so these go by index: going through the clips themselves copies each one.
+    var mainCount: Int { clips.indices.reduce(0) { $0 + clips[$1].end - clips[$1].first } }
     /// The edit's length: the main row, or longer when an overlay plays past its end (over black).
-    var count: Int { max(mainCount, layers.map(\.stop).max() ?? 0, sounds.map(\.stop).max() ?? 0) }
+    var count: Int {
+        var n = mainCount
+        for i in layers.indices { n = max(n, layers[i].start + layers[i].end - layers[i].first) }
+        for i in sounds.indices { n = max(n, sounds[i].start + sounds[i].end - sounds[i].first) }
+        return n
+    }
 
     init() {}
 
@@ -759,7 +765,7 @@ struct Edit: Codable {
     }
 
     /// The edit frame where clip `index` starts.
-    func start(of index: Int) -> Int { clips.prefix(index).reduce(0) { $0 + $1.count } }
+    func start(of index: Int) -> Int { clips.indices.prefix(index).reduce(0) { $0 + clips[$1].end - clips[$1].first } }
     /// Where every main clip starts, in order.
     var starts: [Int] {
         var at = 0

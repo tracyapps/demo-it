@@ -136,7 +136,14 @@ extension EditorModel {
     func isOnScreen(_ layer: LayerClip) -> Bool { layer.start <= frameOnScreen && frameOnScreen < layer.stop }
 
     /// The overlays at the playhead, topmost first.
-    var overlaysHere: [LayerClip] { LayerClip.drawOrder(edit.layers).filter(isOnScreen).reversed() }
+    var overlaysHere: [LayerClip] {
+        let now = frameOnScreen, layers = edit.layers
+        let here = layers.indices.filter { layers[$0].start <= now && now < layers[$0].stop }.map { layers[$0] }
+        // Rows are worked out from every overlay, so only when there's an order to find.
+        guard here.count > 1 else { return here }
+        let rows = LayerClip.rows(layers).row
+        return here.sorted { (rows[$0.id] ?? 0, $0.start) < (rows[$1.id] ?? 0, $1.start) }.reversed()
+    }
 
     /// The overlay a click at `p` (output pixels) picks.
     func overlay(at p: CGPoint, slack: CGFloat) -> UUID? {

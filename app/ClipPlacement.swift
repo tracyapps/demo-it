@@ -270,10 +270,12 @@ extension LayerClip {
 extension EditorModel {
     /// The main clip in the picture at the playhead.
     var mainClipHere: Int? {
+        let now = frameOnScreen, clips = edit.clips
         var start = 0
-        for (i, clip) in edit.clips.enumerated() {
-            if frameOnScreen < start + clip.count { return frameOnScreen >= start ? i : nil }
-            start += clip.count
+        for i in clips.indices {
+            let stop = start + clips[i].count
+            if now < stop { return now >= start ? i : nil }
+            start = stop
         }
         return nil
     }

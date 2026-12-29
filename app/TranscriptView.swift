@@ -593,8 +593,10 @@ final class TranscriptTextView: NSTextView {
         let worded = Set(owners.compactMap { $0?.id })
         var bare = cuts.filter { !worded.contains($0.id) }[...]
         let accent = NSColor(Brand.accentText)
+        // Asked of the text being made: its `string` is a copy of it all, too slow to take for every word.
+        func midLine() -> Bool { out.length > 0 && out.mutableString.character(at: out.length - 1) != 10 }
         func mark(_ text: String, color: NSColor, run: ClosedRange<Int>?, cut: MadeCut?) {
-            if !out.string.isEmpty, !out.string.hasSuffix("\n") { out.append(NSAttributedString(string: " ", attributes: [.font: body, .paragraphStyle: style])) }
+            if midLine() { out.append(NSAttributedString(string: " ", attributes: [.font: body, .paragraphStyle: style])) }
             let start = out.length
             out.append(NSAttributedString(string: text, attributes: [
                 .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: style, .cursor: NSCursor.pointingHand,
@@ -622,7 +624,7 @@ final class TranscriptTextView: NSTextView {
                         .font: small, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style, .kern: 0.4,
                     ]))
                 }
-            } else if !out.string.isEmpty && !out.string.hasSuffix("\n") {
+            } else if midLine() {
                 out.append(NSAttributedString(string: " ", attributes: [.font: body, .paragraphStyle: style]))
             }
             var attributes: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: ink, .paragraphStyle: style]

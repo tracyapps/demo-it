@@ -67,6 +67,33 @@ import Foundation
             check(e.clips.count == 1 && e.layers.count == 1 && e.count == total, "whole again: \(e.clips.count) clips, \(e.layers.count) overlays, \(e.count) of \(total)")
         }
     }),
+    // The quick ways to find what's at the playhead give what the plain ones do.
+    ("sync: what's at the playhead", {
+        let m = try await Fixture.shared().model()
+        var seed: UInt64 = 7
+        func random(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) % n }
+        for _ in 0..<40 {
+            m.change { edit in
+                for i in edit.layers.indices {
+                    edit.layers[i].start = random(edit.mainCount + 60)
+                    edit.layers[i].row = random(3)
+                }
+                if let l = edit.layers.first, edit.layers.count < 9 { var c = l; c.id = UUID(); c.linkedClip = nil; edit.layers.append(c) }
+                if edit.clips.count < 9 { let a = 1 + random(edit.mainCount - 20); edit.rippleDelete(a, a + 3) }
+            }
+            let e = m.edit
+            let main = e.clips.reduce(0) { $0 + $1.count }
+            check(e.count == max(main, e.layers.map(\.stop).max() ?? 0, e.sounds.map(\.stop).max() ?? 0), "length")
+            check(e.clips.indices.allSatisfy { i in e.start(of: i) == e.clips.prefix(i).reduce(0) { $0 + $1.count } && e.starts[i] == e.start(of: i) }, "starts")
+            for f in [0, e.count / 3, main - 1, main, e.count - 1, e.count] {
+                m.frame = f
+                let now = min(m.frame, max(0, e.count - 1))
+                let here = LayerClip.drawOrder(e.layers).filter { $0.start <= now && now < $0.stop }.reversed().map(\.id)
+                check(m.overlaysHere.map(\.id) == here, "overlays at \(f): \(here.count)")
+                check(m.mainClipHere == e.clips.indices.first { e.start(of: $0) <= now && now < e.start(of: $0) + e.clips[$0].count }, "clip at \(f)")
+            }
+        }
+    }),
     ("sync: restoring words", {
         let f = try Fixture.shared(), m = try await f.model()
         let whole = m.edit.count
