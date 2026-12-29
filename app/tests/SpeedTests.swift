@@ -83,12 +83,12 @@ private func memory() -> Double {
         let long = path == "long" ? try longProject() : nil
         let busy = Busy()
         print("    memory at start \(Int(memory())) MB")
-        print("    ms on the main thread, each time               middle   slowest")
+        print("    ms on the main thread, each time               middle   slowest  one stall")
 
         /// One thing done `n` times. The cost is everything the main thread does until it's quiet, before the preview is rebuilt.
         @MainActor func each(_ name: String, _ n: Int = 20, wait: Int = 70, _ body: @MainActor (Int) -> Void) async {
             guard only.map({ name.contains($0) }) ?? true else { return }
-            var costs: [Double] = []
+            var costs: [Double] = [], stall = 0.0
             await settle(400)
             for i in 0..<n {
                 await Task.yield()
@@ -97,12 +97,12 @@ private func memory() -> Double {
                 // Until it's been quiet for a moment, without counting the preview's rebuild, which waits 120 ms.
                 var before = -1.0, begun = CACurrentMediaTime()
                 repeat { before = busy.total; await settle(wait > 100 ? 100 : 20) } while busy.total - before > 0.001 && CACurrentMediaTime() - begun < 4
-                costs.append(busy.total)
+                costs.append(busy.total); stall = max(stall, busy.longest)
                 if wait > 100 { await settle(wait) }
                 begun = 0
             }
             costs.sort()
-            print("    \(name.padding(toLength: 44, withPad: " ", startingAt: 0))\(ms(costs[costs.count / 2]))   \(ms(costs.last!))")
+            print("    \(name.padding(toLength: 44, withPad: " ", startingAt: 0))\(ms(costs[costs.count / 2]))   \(ms(costs.last!))   \(ms(stall))")
         }
 
         // Opening, up to a quiet window.
@@ -179,6 +179,15 @@ private func memory() -> Double {
         if let c = m.edit.captions.dropFirst(m.edit.captions.count / 2).first {
             m.setSelection(.caption(c.id), extra: [])
             m.checkpoint()
+            if only.map({ "choose a caption".contains($0) }) ?? true {
+                // Its inspector has the presets, which play for a while.
+                m.setSelection(.clip(clip), extra: []); await settle(800)
+                busy.reset(); t = CACurrentMediaTime()
+                m.setSelection(.caption(c.id), extra: [])
+                await settle(4000)
+                print("    choose a caption: main thread busy \(Int(busy.total / (CACurrentMediaTime() - t) * 100))% for 4 s, longest \(ms(busy.longest)) ms")
+                await settle(3500)
+            }
             await each("type in a caption") { i in m.setCaptionText(c.id, c.text + String(repeating: "a", count: i + 1)) }
         }
 
@@ -198,6 +207,8 @@ private func memory() -> Double {
             print("    preview shows a change after                  \(ms(waits.sorted()[3]))   longest stall \(ms(costs.max()!))")
         }
 
+        // Not a caption: its presets would play again each time, and be counted.
+        m.setSelection(.clip(clip), extra: [])
         await each("show another layout", 6, wait: 500) { i in m.layout = i % 2 == 0 ? .transcript : .edit }
         m.layout = .transcript
         await settle(800)
