@@ -6,6 +6,24 @@ import UniformTypeIdentifiers
 // MARK: - Editor state
 
 /// Everything the editor window shows and changes. One shared instance, so menu commands can reach it.
+/// The playhead, apart from the rest of the editor's state so a new frame redraws only what shows it.
+@MainActor
+final class PlayClock: ObservableObject {
+    @Published fileprivate(set) var frame = 0
+}
+
+/// In place of `@ObservedObject` for the model, in a view that shows something about the frame under the playhead:
+/// it's redrawn when the playhead moves as well.
+@MainActor @propertyWrapper
+struct FollowsPlayhead: DynamicProperty {
+    @ObservedObject private var model: EditorModel
+    @ObservedObject private var clock: PlayClock
+
+    init(wrappedValue: EditorModel) { model = wrappedValue; clock = wrappedValue.clock }
+    var wrappedValue: EditorModel { model }
+    var projectedValue: ObservedObject<EditorModel>.Wrapper { $model }
+}
+
 @MainActor
 final class EditorModel: ObservableObject {
     static let shared = EditorModel()
@@ -211,7 +229,16 @@ final class EditorModel: ObservableObject {
             endCropIfAway()
         }
     }
-    @Published var frame = 0 { didSet { if frame != oldValue { endCropIfAway() } } }
+    /// Kept in `clock`, not published here: it changes on every frame while playing, and only a few views show it.
+    var frame: Int {
+        get { clock.frame }
+        set {
+            guard newValue != clock.frame else { return }
+            clock.frame = newValue
+            endCropIfAway()
+        }
+    }
+    let clock = PlayClock()
     @Published var rate: Float = 0
     @Published var pixelsPerFrame: CGFloat = 3
     /// Dragged edges snap to nearby edit points. ⌘ while dragging does the opposite.

@@ -11,7 +11,7 @@ import AVFoundation
 }
 
 @MainActor let prepare: [(String, () async throws -> Void)] = [("prepare", { @MainActor in _ = try Fixture.shared() })]
-@MainActor let tests: [(String, () async throws -> Void)] = prepare + cutTests + syncTests + togetherTests + transcriptTests + soundTests + exportTests + pictureTests + measureTests
+@MainActor let tests: [(String, () async throws -> Void)] = prepare + cutTests + syncTests + togetherTests + transcriptTests + soundTests + exportTests + pictureTests + measureTests + speedTests
 
 setvbuf(stdout, nil, _IOLBF, 0)
 guard ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil else { fatalError("Run with tests/run.sh, so nothing is saved in your own Movies folder.") }

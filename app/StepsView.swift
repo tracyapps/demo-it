@@ -83,7 +83,7 @@ struct StepAltStatus: View {
 }
 
 struct StepList: View {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
     @ObservedObject var stills: StepStills
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -402,7 +402,7 @@ struct StepEditor: View {
 
 /// The step's screenshot beside the video, to pick a better frame.
 struct StepShot: View {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
     let step: Chapter
     let range: (first: Int, end: Int)
     let image: CGImage?
@@ -445,7 +445,7 @@ struct StepShot: View {
 
 /// A small live view of the video with a play button and a scrubber over `range`.
 struct StepPlayer: View {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
     let range: (first: Int, end: Int)
     /// As high as this, or as wide as there's room for if that's less.
     let height: CGFloat

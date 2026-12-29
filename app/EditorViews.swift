@@ -550,7 +550,7 @@ struct ZoomCatcher: NSViewRepresentable {
 /// What the preview has to say, over its top edge: why a click did nothing, that an overlay is being cropped, or
 /// that the selected overlay isn't in the picture.
 struct PreviewNotes: View {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
@@ -632,7 +632,7 @@ struct PreviewNotes: View {
 }
 
 struct PreviewSurface: View {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
     @ObservedObject var stage: ClipStage
     let size: CGSize
     /// Bigger than its area, so a drag on nothing moves the view.
@@ -1867,7 +1867,7 @@ struct SafeAreaGuide: View {
 
 /// Playback: previous, play, next, the time, and how large the preview is.
 struct TransportBar: View {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
 
     private var zoomLabel: String { model.previewZoom.map { "\(Int(($0 * 100).rounded()))%" } ?? "Fit" }
 
@@ -3031,7 +3031,7 @@ struct DemoItCommands: Commands {
 
 /// Draws the clicks and shortcuts showing at the playhead, with the same images the export uses.
 struct InputMarksView: View {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
     let size: CGSize
     /// The main clip being moved: its clicks go with it.
     var draft: ClipStage.Draft?

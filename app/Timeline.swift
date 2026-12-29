@@ -54,7 +54,7 @@ struct TimelinePanel: View {
                         viewport = w
                         model.visibleWidth = w
                     }
-                    .onChange(of: model.frame) { follow(map) }
+                    .onReceive(model.clock.$frame.dropFirst()) { follow(map, to: $0) }
                     .background(ZoomCatcher(onMagnify: { factor, point in
                         zoom(by: 1 + factor, at: point.x)
                     }, onCommandScroll: { dy, point in
@@ -112,9 +112,9 @@ struct TimelinePanel: View {
     }
 
     /// Keeps the playhead in view while playing.
-    private func follow(_ map: TimelineMap) {
+    private func follow(_ map: TimelineMap, to frame: Int) {
         guard model.rate != 0 else { return }
-        let x = map.x(model.frame)
+        let x = map.x(frame)
         if x > offset + viewport - 40 || x < offset { position.scrollTo(x: max(0, x - 60)) }
     }
 }
@@ -305,7 +305,7 @@ struct TimelineContent: View {
                     .accessibilityHidden(true)
             }
             foldedColumns
-            Playhead(frame: model.frame, map: map, height: TimelinePanel.contentHeight(lanes: lanes) - TimelinePanel.chapterRow)
+            Playhead(clock: model.clock, map: map, height: TimelinePanel.contentHeight(lanes: lanes) - TimelinePanel.chapterRow)
             if let snap = model.snapFrame {
                 SnapLine(height: TimelinePanel.contentHeight(lanes: lanes) - TimelinePanel.chapterRow)
                     .offset(x: map.x(snap) - 8, y: TimelinePanel.chapterRow)
@@ -605,9 +605,7 @@ struct Ruler: View {
             model.seek(map.frame(value.location.x))
         }.onEnded { _ in model.scrubbing = false })
         .overlay(alignment: .bottom) { Divider() }
-        .accessibilityElement()
-        .accessibilityLabel("Playhead")
-        .accessibilityValue("\(spoken(frames: model.frame)) of \(spoken(frames: model.edit.count))")
+        .modifier(PlayheadValue(model: model))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: model.step(Int(frameRate))
@@ -626,13 +624,24 @@ struct Ruler: View {
     }
 }
 
+/// The ruler as VoiceOver reads it. On its own, so the ruler isn't drawn again for every frame.
+private struct PlayheadValue: ViewModifier {
+    @FollowsPlayhead var model: EditorModel
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement()
+            .accessibilityLabel("Playhead")
+            .accessibilityValue("\(spoken(frames: model.frame)) of \(spoken(frames: model.edit.count))")
+    }
+}
+
 struct Playhead: View {
-    let frame: Int
+    @ObservedObject var clock: PlayClock
     let map: TimelineMap
     let height: CGFloat
 
     var body: some View {
-        let x = map.x(frame)
+        let x = map.x(clock.frame)
         ZStack(alignment: .top) {
             Rectangle().fill(.primary).frame(width: 2)
             UnevenRoundedRectangle(bottomLeadingRadius: 7, bottomTrailingRadius: 7).fill(.primary).frame(width: 14, height: 12)

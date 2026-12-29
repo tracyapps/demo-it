@@ -457,7 +457,7 @@ extension EditorModel {
 // MARK: - The text
 
 struct TranscriptText: NSViewRepresentable {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
     let tokens: [WordToken]
     let labels: [String]
     /// Shown as marks between the words.

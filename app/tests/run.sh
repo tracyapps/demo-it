@@ -26,6 +26,8 @@ run() { mkdir -p "$work/home-$1/Movies"; CFFIXED_USER_HOME="$work/home-$1" "$wor
 groups=("$@"); [[ $# -gt 0 ]] || groups=(cuts sync together sound transcript export pictures)
 # The spoken recording is made once, then the groups run side by side, each with a home folder of its own.
 run prepare > "$work/prepare.log" 2>&1 || { cat "$work/prepare.log"; exit 1; }
+# Stopped early, it takes the tests with it: one left running holds on to the Mac's video decoders.
+trap 'kill "${pids[@]}" 2>/dev/null' EXIT; trap 'exit 130' INT TERM HUP
 pids=(); for g in "${groups[@]}"; do run "$g" > "$work/$g.log" 2>&1 & pids+=($!); done
 bad=0; for i in "${!groups[@]}"; do wait "${pids[$i]}" || bad=1; cat "$work/${groups[$i]}.log"; done
 exit $bad

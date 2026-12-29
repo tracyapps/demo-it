@@ -146,7 +146,7 @@ extension Render {
 
 /// The current step's instruction over the preview, when the step shows it in the video.
 struct StepCaptionView: View {
-    @ObservedObject var model: EditorModel
+    @FollowsPlayhead var model: EditorModel
     let size: CGSize
     var body: some View {
         if let step = model.edit.stepsInTime.last(where: { $0.start <= model.frame }), step.showCaption, !blank(step.instruction) {
