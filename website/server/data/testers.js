@@ -4,7 +4,7 @@ import { sendEmail } from '../lib/email.js';
 import { DAY } from '../lib/limits.js';
 
 /** The installer that invitations link to. scripts/release.sh changes it to each new version. */
-export const INSTALLER = 'https://github.com/tracyapps/demo-it/releases/download/v0.1.1/demo-it-0.1.1.dmg';
+export const INSTALLER = 'https://github.com/tracyapps/demo-it/releases/download/v0.2.0/demo-it-0.2.0.dmg';
 
 const addresses = (list) => (list ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean);
 
