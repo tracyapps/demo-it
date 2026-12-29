@@ -1299,6 +1299,9 @@ struct Render {
                 last = "base"
             }
             var input = 0
+            // A stream moved to start on an output frame. Rounded to a whole tick: FFmpeg cuts off fractions, and a
+            // stream that starts a tick early loses its last frame.
+            func from(_ frame: Int) -> String { "setpts=PTS-STARTPTS+round(\(frame)/\(frameRate)/TB)" }
             func still(_ png: Data, _ name: String, first: Int, end: Int, at origin: CGPoint = .zero) throws {
                 try png.write(to: work.appendingPathComponent(name))
                 input += 1
@@ -1322,13 +1325,13 @@ struct Render {
                         // A blurred copy shown only while the overlay plays.
                         graph.append("[\(last)]split[bk\(index)a][bk\(index)b]")
                         graph.append("[bk\(index)b]gblur=sigma=\(fmt(b.blur)),format=rgba,"
-                                     + "trim=start_frame=\(layer.start):end_frame=\(end),setpts=PTS-STARTPTS+\(fmt(start))/TB\(fades(start))[bk\(index)c]")
+                                     + "trim=start_frame=\(layer.start):end_frame=\(end),\(from(layer.start))\(fades(start))[bk\(index)c]")
                         graph.append("[bk\(index)a][bk\(index)c]overlay=0:0:eof_action=pass[bk\(index)d]")
                         last = "bk\(index)d"
                     }
                     let hex = String(b.color.dropFirst()).prefix(6)
                     graph.append("color=c=0x\(hex):s=\(canvas.width)x\(canvas.height):r=\(frameRate):d=\(fmt(length)),"
-                                 + "format=rgba,colorchannelmixer=aa=\(fmt(b.opacity))\(fades(0)),setpts=PTS-STARTPTS+\(fmt(start))/TB[bk\(index)e]")
+                                 + "format=rgba,colorchannelmixer=aa=\(fmt(b.opacity))\(fades(0)),\(from(layer.start))[bk\(index)e]")
                     graph.append("[\(last)][bk\(index)e]overlay=0:0:eof_action=pass[bk\(index)f]")
                     last = "bk\(index)f"
                 }
@@ -1378,8 +1381,7 @@ struct Render {
                 ])
                 input += 1
                 inputs += ["-i", name]
-                let start = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(layer.start) / Double(frameRate))
-                graph.append("[\(input):v]setpts=PTS-STARTPTS+\(start)/TB[l\(input)]")
+                graph.append("[\(input):v]\(from(layer.start))[l\(input)]")
                 // Placed by its centre, which stays put however far it's turned.
                 graph.append("[\(last)][l\(input)]overlay=x='\(layer.box.midX)-w/2':y='\(layer.box.midY)-h/2':eof_action=pass[v\(input)]")
                 last = "v\(input)"
@@ -1397,8 +1399,7 @@ struct Render {
                     guard side > 0 else { continue }
                     input += 1
                     inputs += ["-framerate", String(frameRate), "-i", "click-\(index)-%03d.png"]
-                    let start = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(mark.first) / Double(frameRate))
-                    graph.append("[\(input):v]setpts=PTS-STARTPTS+\(start)/TB[c\(input)]")
+                    graph.append("[\(input):v]\(from(mark.first))[c\(input)]")
                     graph.append("[\(last)][c\(input)]overlay=x=\(mark.position(\.x, side: side)):y=\(mark.position(\.y, side: side)):eof_action=pass[v\(input)]")
                     last = "v\(input)"
                 } else if let keys = mark.keys, let image = InputArt.keys(keys, style: mark.style) {
